@@ -3,6 +3,8 @@ import type {
   ConnectionView,
   GroupDetail,
   GroupView,
+  ProcessCardView,
+  ProcessDetail,
   ProcessView,
   Settings,
   SnapshotCompare,
@@ -10,7 +12,7 @@ import type {
 } from "./types";
 
 export interface UiState {
-  mode: "overview" | "region" | "group" | "destination";
+  mode: "overview" | "region" | "group" | "process" | "destination";
   region: string | null;
   search: string;
   scope: string;
@@ -19,6 +21,8 @@ export interface UiState {
   sort: string;
   groupKey: string | null;
   groupDetail: GroupDetail | null;
+  processKey: string | null;
+  processDetail: ProcessDetail | null;
   destinationAddress: string | null;
   destination: import("./types").DestinationDetail | null;
   compare: SnapshotCompare | null;
@@ -40,6 +44,15 @@ export function renderPanel(view: ViewState, ui: UiState): { title: string; subt
       title: ui.groupDetail.group?.name.toUpperCase() ?? "PROCESS GROUP",
       subtitle: "LEVEL 3/4 — EXECUTABLE GROUP AND ITS RECORDED CONNECTIONS",
       body: renderGroup(view, ui, ui.groupDetail),
+    };
+  }
+  if (ui.mode === "process" && ui.processDetail) {
+    return {
+      title: `${ui.processDetail.process.name.toUpperCase()} · PID ${ui.processDetail.process.pid}`,
+      subtitle: ui.processDetail.alive
+        ? "LEVEL 4 — INDIVIDUAL PROCESS INSTANCE / CURRENT SNAPSHOT"
+        : "LEVEL 4 — INDIVIDUAL PROCESS INSTANCE / LOCAL HISTORY (NOT CURRENT)",
+      body: renderProcessDetail(ui, ui.processDetail),
     };
   }
   if (ui.mode === "destination" && ui.destination) {
@@ -163,9 +176,18 @@ function renderRegion(view: ViewState, ui: UiState, regionKey: string): string {
           <div><span>${view.totals.listening}</span><small>LISTEN/BOUND</small></div>
         </div>
         <p class="dim small">${esc(region.detail)}</p>
-        <p class="dim small">${regionKey === "network" ? "Connections are grouped by normalized executable path. The canvas shows up to 30 stable primary entities; the list below exposes every collected group and filters apply to both." : "Processes are grouped by executable path. Open a group to inspect PID + creation-time identities, ancestry, command lines, signatures and sockets."}</p>
+        <p class="dim small">${regionKey === "network" ? "Connections are grouped by normalized executable path. The canvas shows every filtered group as a scrollable card; the list below applies the same search and filters." : "Process cards are individual PID + creation-time instances, including instances with zero sockets. Open one for focused investigation; the group list below aggregates the same evidence by image path."}</p>
       </section>
       ${regionKey === "network" ? hostNetwork(view) : ""}
+      ${
+        regionKey === "processes"
+          ? `<section class="section">
+              <h3>PROCESS INSTANCES <span class="count">${filteredProcesses(view, ui).length}</span></h3>
+              <p class="dim small">CURRENT = present in the latest snapshot. NOT CURRENT = read from local history after exit; live CPU, memory and sockets are UNAVAILABLE, never zero. Text search and sort apply to instance cards; SCOPE, PROTO and STATE apply to socket tables and image groups.</p>
+              ${processList(filteredProcesses(view, ui))}
+            </section>`
+          : ""
+      }
       <section class="section">
         <h3>${regionKey === "network" ? "APPLICATION GROUPS" : "IMAGE GROUPS"} <span class="count">${groups.length}</span></h3>
         ${groupList(groups)}
@@ -179,7 +201,7 @@ function renderRegion(view: ViewState, ui: UiState, regionKey: string): string {
   if (regionKey === "perimeter") {
     return `
       ${notice(ui)}
-      <div class="notice">FIREWALL / SECURITY CONTROL TELEMETRY IS NOT IMPLEMENTED IN MILESTONE 1. Only adapter inventory is present; do not read this region as evidence that no firewall changes occurred.</div>
+      <div class="notice">FIREWALL / SECURITY CONTROL TELEMETRY IS NOT IMPLEMENTED. Only adapter inventory is present; do not read this region as evidence that no firewall changes occurred.</div>
       ${hostNetwork(view)}
     `;
   }
@@ -189,7 +211,7 @@ function renderRegion(view: ViewState, ui: UiState, regionKey: string): string {
       <h3>${esc(region.name)}</h3>
       <p class="dim small">${esc(region.detail)}</p>
       <div class="big-empty">NO TELEMETRY<small>This region is deliberately marked as not collected. No entity lists, counts or events are fabricated.</small></div>
-      <p class="dim small">Milestone 1 implements network and process exploration. Registry, file system, identity, services and perimeter collection require separate native collectors and are scheduled after the socket/process foundation is validated.</p>
+      <p class="dim small">This build implements network and process exploration. Registry, file system, identity, services and perimeter collection require separate native collectors and are not included.</p>
     </section>
   `;
 }
@@ -234,7 +256,7 @@ function renderGroup(view: ViewState, ui: UiState, detail: GroupDetail): string 
         <dt>ELEVATED</dt><dd>${group.elevated === null ? "Unavailable" : group.elevated ? "YES" : "NO"}</dd>
         <dt>FIRST SEEN</dt><dd>${esc(group.firstSeenText)}</dd>
         <dt>CPU</dt><dd>${group.cpuPercent.toFixed(1)}% of one core (sum of current processes)</dd>
-        <dt>RAM</dt><dd>${fmtBytes(group.workingSet)} working set</dd>
+        <dt>RAM</dt><dd>${memText(group.workingSet)} working set (sum of current processes)</dd>
         <dt>CMDLINE</dt><dd class="wrap small">${esc(group.cmdline ?? (group.processCount > 1 ? "multiple processes — inspect individual process rows" : "Unavailable"))}</dd>
         <dt>GROUP KEY</dt><dd class="mono small wrap">${esc(group.key)}</dd>
       </dl>
@@ -242,6 +264,7 @@ function renderGroup(view: ViewState, ui: UiState, detail: GroupDetail): string 
 
     <section class="section">
       <h3>PROCESSES <span class="count">${detail.processes.length}</span></h3>
+      <p class="dim small">Each row is one PID + creation-time instance. Classify an instance from its own investigation view; instance and group classifications are stored separately.</p>
       <div class="entity-list">
         ${detail.processes.map((process) => renderProcess(process)).join("") || `<div class="dim small">No current process rows for this group.</div>`}
       </div>
@@ -409,7 +432,6 @@ function groupList(groups: GroupView[]): string {
     return `<div class="dim small">No groups match the current search and filters.</div>`;
   }
   return `<div class="entity-list">${groups
-    .slice(0, 120)
     .map(
       (group) => `
       <button class="entity" data-action="open-group" data-key="${esc(group.key)}">
@@ -419,7 +441,25 @@ function groupList(groups: GroupView[]): string {
       </button>`,
     )
     .join("")}
-    ${groups.length > 120 ? `<div class="dim small">First 120 shown. Use search to narrow the group list.</div>` : ""}
+  </div>`;
+}
+
+function processList(processes: ProcessCardView[]): string {
+  if (processes.length === 0) {
+    return `<div class="dim small">No process instances match the current search.</div>`;
+  }
+  return `<div class="entity-list">${processes
+    .map(
+      (process) => `
+      <button class="entity ${process.alive ? "" : "observed"}" data-action="open-process" data-key="${esc(process.key)}">
+        <span class="swatch ${esc(process.classification)}"></span>
+        <span class="name">${esc(process.name)} <span class="dim mono">PID ${process.pid}</span>${
+          process.manual ? ` <span class="badge grey">OPERATOR</span>` : ""
+        }${process.alive ? "" : ` <span class="badge yellow">NOT CURRENT</span>`}</span>
+        <span class="count">${process.alive ? `${process.connectionCount} · ${process.cpuPercent.toFixed(1)}%` : esc(process.lastSeenText ?? "UNAVAILABLE")}</span>
+      </button>`,
+    )
+    .join("")}
   </div>`;
 }
 
@@ -431,6 +471,8 @@ function renderProcess(process: ProcessView): string {
         <b>${esc(process.name)}</b>
         <span class="mono dim small">PID ${process.pid}</span>
         <span class="mono dim small">${process.connectionCount} sockets</span>
+        ${classBadge(process.classification)}
+        ${process.manual ? `<span class="badge grey">OPERATOR</span>` : ""}
       </div>
       <dl class="kv small">
         <dt>PARENT</dt><dd>${esc(process.parentName ?? `PID ${process.parentPid} (not in current snapshot)`)} ${process.parentAlive ? "" : `<span class="dim">· parent exited</span>`}</dd>
@@ -438,8 +480,11 @@ function renderProcess(process: ProcessView): string {
         <dt>CREATED</dt><dd>${esc(process.created ?? "Unavailable")}</dd>
         <dt>IDENTITY</dt><dd>${esc(process.identityQuality)}</dd>
         <dt>SIGNATURE</dt><dd>${signatureBadge(process.signature, process.signatureError, process.enrichmentPending)}</dd>
-        <dt>CPU / RAM</dt><dd>${process.cpuPercent.toFixed(1)}% · ${fmtBytes(process.workingSet)}</dd>
+        <dt>CPU / RAM</dt><dd>${process.cpuPercent.toFixed(1)}% · ${memText(process.workingSet)}</dd>
       </dl>
+      <div class="action-row">
+        <button class="pixel-btn alt small-btn" data-action="open-process" data-key="${esc(process.key)}">INVESTIGATE INSTANCE ▸</button>
+      </div>
       <details class="raw-details">
         <summary>RAW PROCESS EVIDENCE</summary>
         <pre>${esc(
@@ -461,6 +506,74 @@ function renderProcess(process: ProcessView): string {
         )}</pre>
       </details>
     </div>
+  `;
+}
+
+function renderProcessDetail(ui: UiState, detail: ProcessDetail): string {
+  const process = detail.process;
+  const connections = filteredConnections(detail.connections, ui);
+  const limit = Math.min(ui.connLimit, connections.length);
+  const observed = !detail.alive;
+  return `
+    ${notice(ui)}
+    <section class="section">
+      <div class="action-row">
+        ${
+          detail.group
+            ? `<button class="pixel-btn alt small-btn" data-action="open-group" data-key="${esc(detail.group.key)}">◀ EXECUTABLE GROUP</button>`
+            : ""
+        }
+        <button class="pixel-btn small-btn" data-action="open-region" data-key="processes">PROCESSES REGION</button>
+      </div>
+    </section>
+    <section class="section">
+      <h3>INSTANCE CLASSIFICATION</h3>
+      <div class="badge-row">
+        ${classBadge(process.classification)}
+        ${process.manual ? `<span class="badge grey">OPERATOR CLASSIFIED</span>` : `<span class="badge grey">AUTO: ${esc(CLASS_LABEL[process.autoClassification] ?? process.autoClassification)}</span>`}
+        <span class="badge ${observed ? "yellow" : "green"}">${observed ? "NOT CURRENT" : "CURRENT"}</span>
+      </div>
+      <div class="action-row">${classificationButtons("process", process.key, process.classification)}</div>
+      <div class="action-row">
+        <button class="pixel-btn alt small-btn" data-action="clear-class" data-kind="process" data-key="${esc(process.key)}" ${process.manual ? "" : "disabled"}>CLEAR INSTANCE CLASSIFICATION</button>
+      </div>
+      <p class="dim small">This classification belongs to this PID + creation-time instance only. It does not change the executable group or sibling instances.</p>
+    </section>
+    <section class="section">
+      <h3>IDENTITY</h3>
+      <dl class="kv">
+        <dt>PROCESS</dt><dd>${esc(process.name)}</dd>
+        <dt>PID</dt><dd>${process.pid}</dd>
+        <dt>INSTANCE KEY</dt><dd class="mono small wrap">${esc(process.key)}</dd>
+        <dt>IDENTITY</dt><dd>${esc(process.identityQuality)}</dd>
+        <dt>CREATED</dt><dd>${esc(process.created ?? "Unavailable")}</dd>
+        <dt>STATUS</dt><dd>${observed ? `NOT CURRENT · last observed ${esc(detail.lastSeenText ?? "UNAVAILABLE")}` : "CURRENT SNAPSHOT"}</dd>
+        <dt>EXECUTABLE</dt><dd class="wrap">${esc(process.exe ?? "Unavailable (image path not readable)")}</dd>
+        <dt>GROUP</dt><dd>${
+          detail.group
+            ? `<button class="link" data-action="open-group" data-key="${esc(detail.group.key)}">${esc(detail.group.name)}</button>`
+            : esc(process.groupName ?? process.groupKey)
+        }</dd>
+        <dt>PARENT</dt><dd>${esc(process.parentName ?? `PID ${process.parentPid} (not in current snapshot)`)} ${process.parentAlive ? "" : `<span class="dim">· parent exited</span>`}</dd>
+        <dt>USER</dt><dd>${esc(process.user ?? "Unavailable")}</dd>
+        <dt>ELEVATED</dt><dd>${process.elevated === null ? "Unavailable" : process.elevated ? "YES" : "NO"}</dd>
+        <dt>CPU</dt><dd>${observed ? "UNAVAILABLE (process exited)" : `${process.cpuPercent.toFixed(1)}% of one core`}</dd>
+        <dt>RAM</dt><dd>${observed ? "UNAVAILABLE (process exited)" : memText(process.workingSet)}</dd>
+        <dt>SIGNATURE</dt><dd>${signatureBadge(process.signature, process.signatureError, process.enrichmentPending)}</dd>
+        <dt>SHA-256</dt><dd class="mono small wrap">${esc(process.sha256 ?? "pending / unavailable")}</dd>
+        <dt>CMDLINE</dt><dd class="wrap small">${esc(process.cmdline ?? "Unavailable")}</dd>
+      </dl>
+    </section>
+    <section class="section">
+      <h3>CURRENT SOCKETS FOR THIS INSTANCE <span class="count">${connections.length}</span></h3>
+      ${
+        observed
+          ? `<div class="notice">This process is not in the current snapshot. Historical socket rows are not replayed as present state, so this section is empty by design.</div>`
+          : connectionsTable(connections.slice(0, limit))
+      }
+      ${!observed && connections.length > limit ? `<button class="pixel-btn alt small-btn" data-action="show-more">SHOW MORE (${connections.length - limit} REMAIN)</button>` : ""}
+      <p class="dim small">${esc(detail.note)}</p>
+    </section>
   `;
 }
 
@@ -557,6 +670,55 @@ function snapshotItems(label: string, items: import("./types").SnapshotItemView[
 
 export function visibleGroups(view: ViewState, ui: UiState): GroupView[] {
   return filteredGroups(view, ui);
+}
+
+export function visibleProcesses(view: ViewState, ui: UiState): ProcessCardView[] {
+  return filteredProcesses(view, ui);
+}
+
+function filteredProcesses(view: ViewState, ui: UiState): ProcessCardView[] {
+  const search = ui.search.trim().toLowerCase();
+  let processes = view.processes.filter((process) => {
+    if (!search) return true;
+    const haystack = [
+      process.name,
+      process.exe ?? "",
+      process.groupKey,
+      process.groupName ?? "",
+      process.user ?? "",
+      process.key,
+      process.pid.toString(),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(search);
+  });
+  processes = [...processes];
+  switch (ui.sort) {
+    case "name":
+      processes.sort((a, b) => a.name.localeCompare(b.name) || a.pid - b.pid);
+      break;
+    case "pid":
+      processes.sort((a, b) => a.pid - b.pid);
+      break;
+    case "scope":
+    case "activity":
+      processes.sort(
+        (a, b) =>
+          Number(b.alive) - Number(a.alive) ||
+          b.connectionCount - a.connectionCount ||
+          a.name.localeCompare(b.name),
+      );
+      break;
+    default:
+      processes.sort(
+        (a, b) =>
+          Number(b.alive) - Number(a.alive) ||
+          b.connectionCount - a.connectionCount ||
+          a.name.localeCompare(b.name),
+      );
+  }
+  return processes;
 }
 
 function filteredGroups(view: ViewState, ui: UiState): GroupView[] {
@@ -716,6 +878,12 @@ function fmtBytes(value: number): string {
     index += 1;
   }
   return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[index]}`;
+}
+
+/** A process memory value of zero means the OS did not report it, not that it uses no memory. */
+function memText(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "UNAVAILABLE";
+  return fmtBytes(value);
 }
 
 function esc(value: string): string {

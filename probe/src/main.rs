@@ -4,8 +4,8 @@
 
 use living_core::collect::Collector;
 use living_core::model::{now_ms, Activity, Collection, Endpoint, Protocol, Scope};
-use living_core::{win, Engine};
 use living_core::store::Store;
+use living_core::{win, Engine};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,11 +23,7 @@ fn main() {
             .position(|value| value == "--db")
             .and_then(|position| args.get(position + 1))
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::temp_dir()
-                    .join("living-system")
-                    .join("probe.db")
-            });
+            .unwrap_or_else(|| std::env::temp_dir().join("living-system").join("probe.db"));
         run_engine(seconds, db);
         return;
     }
@@ -140,7 +136,7 @@ fn print_cpu() {
         println!("own process missing from toolhelp snapshot");
     }
     let mut ranked: Vec<&win::RawProcess> = second.iter().collect();
-    ranked.sort_by(|a, b| (b.kernel_100ns + b.user_100ns).cmp(&(a.kernel_100ns + a.user_100ns)));
+    ranked.sort_by_key(|value| std::cmp::Reverse(value.kernel_100ns + value.user_100ns));
     println!("top cumulative cpu (100ns):");
     for row in ranked.iter().take(6) {
         println!(
@@ -155,10 +151,16 @@ fn print_cpu() {
 fn print_summary(collection: &Collection) {
     let config = win::network_config();
     println!("LIVING SYSTEM // TELEMETRY PROBE");
-    println!("generated_at      {}", living_core::model::iso_from_ms(now_ms()));
+    println!(
+        "generated_at      {}",
+        living_core::model::iso_from_ms(now_ms())
+    );
     println!(
         "host              {} / {}",
-        config.as_ref().map(|value| value.hostname.as_str()).unwrap_or("—"),
+        config
+            .as_ref()
+            .map(|value| value.hostname.as_str())
+            .unwrap_or("—"),
         std::env::consts::OS
     );
     println!("elevated          {}", win::is_elevated());
@@ -192,10 +194,12 @@ fn print_summary(collection: &Collection) {
     );
     let mut per_process: HashMap<&str, usize> = HashMap::new();
     for connection in &collection.connections {
-        *per_process.entry(connection.process_name.as_str()).or_insert(0) += 1;
+        *per_process
+            .entry(connection.process_name.as_str())
+            .or_insert(0) += 1;
     }
     let mut ranked: Vec<(&str, usize)> = per_process.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    ranked.sort_by_key(|value| std::cmp::Reverse(value.1));
     println!("\nTOP SOCKET OWNERS");
     for (name, count) in ranked.iter().take(12) {
         println!("{:<32} {:>5}", truncate(name, 32), count);
@@ -288,9 +292,15 @@ fn print_json(collection: &Collection) {
         .collect();
     let scopes: serde_json::Map<String, serde_json::Value> = {
         let mut map = serde_json::Map::new();
-        map.insert("loopback".into(), json!(count_scope(collection, Scope::Loopback)));
+        map.insert(
+            "loopback".into(),
+            json!(count_scope(collection, Scope::Loopback)),
+        );
         map.insert("lan".into(), json!(count_scope(collection, Scope::Lan)));
-        map.insert("internet".into(), json!(count_scope(collection, Scope::Internet)));
+        map.insert(
+            "internet".into(),
+            json!(count_scope(collection, Scope::Internet)),
+        );
         map
     };
     let value = json!({
@@ -305,7 +315,10 @@ fn print_json(collection: &Collection) {
         "interfaces": collection.interfaces,
         "network": collection.network,
     });
-    println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    );
 }
 
 fn count_scope(collection: &Collection, scope: Scope) -> usize {
@@ -328,14 +341,26 @@ fn run_load(rows: usize, db: PathBuf) {
     let mut chunk = Vec::with_capacity(5000);
     while written < rows {
         let index = written;
-        let protocol = if index % 3 == 0 { Protocol::Udp } else { Protocol::Tcp };
+        let protocol = if index.is_multiple_of(3) {
+            Protocol::Udp
+        } else {
+            Protocol::Tcp
+        };
         let state = match index % 4 {
             0 => "ESTABLISHED",
             1 => "LISTEN",
             2 => "BOUND",
             _ => "TIME_WAIT",
         };
-        let local = Endpoint::new(format!("10.{}.{}.{}", (index / 65536) % 200, (index / 256) % 256, index % 256), 40000 + (index % 20000) as u16);
+        let local = Endpoint::new(
+            format!(
+                "10.{}.{}.{}",
+                (index / 65536) % 200,
+                (index / 256) % 256,
+                index % 256
+            ),
+            40000 + (index % 20000) as u16,
+        );
         let remote = if state == "LISTEN" {
             None
         } else {
@@ -348,7 +373,10 @@ fn run_load(rows: usize, db: PathBuf) {
             state,
             &local.address,
             &local.port.to_string(),
-            &remote.as_ref().map(|value| value.display()).unwrap_or_default(),
+            &remote
+                .as_ref()
+                .map(|value| value.display())
+                .unwrap_or_default(),
             &pid.to_string(),
             &index.to_string(),
         ]);
@@ -359,7 +387,11 @@ fn run_load(rows: usize, db: PathBuf) {
             local,
             remote,
             scope: Scope::Internet,
-            activity: if state == "LISTEN" { Activity::Listening } else { Activity::Active },
+            activity: if state == "LISTEN" {
+                Activity::Listening
+            } else {
+                Activity::Active
+            },
             pid,
             process_key,
             first_seen: now_ms(),
@@ -367,7 +399,9 @@ fn run_load(rows: usize, db: PathBuf) {
         });
         written += 1;
         if chunk.len() == 5000 || written == rows {
-            store.upsert_connections(&chunk).expect("insert benchmark rows");
+            store
+                .upsert_connections(&chunk)
+                .expect("insert benchmark rows");
             chunk.clear();
         }
     }
@@ -401,7 +435,10 @@ fn run_engine(seconds: u64, db: PathBuf) {
         engine.tick().expect("tick");
     }
     let view = engine.view();
-    println!("{}", serde_json::to_string_pretty(&view).unwrap_or_default());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&view).unwrap_or_default()
+    );
     eprintln!(
         "engine probe: {} ticks, db {} bytes, self {:.2}% cpu, {} MB",
         seconds,

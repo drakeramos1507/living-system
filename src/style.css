@@ -31,6 +31,7 @@ html, body {
 body {
   display: grid;
   grid-template-rows: 58px 42px minmax(0, 1fr) 34px;
+  grid-template-columns: minmax(0, 1fr);
   background:
     radial-gradient(1200px 600px at 20% -20%, rgba(53, 240, 255, 0.08), transparent 60%),
     radial-gradient(900px 500px at 90% 120%, rgba(255, 46, 136, 0.08), transparent 60%),
@@ -79,7 +80,7 @@ body::after {
 }
 .brand-sub { color: var(--dim); font-size: 9px; letter-spacing: 0.28em; }
 
-.hud-chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.hud-chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .chip {
   border: 1px solid var(--line);
   background: #08101c;
@@ -88,6 +89,7 @@ body::after {
   gap: 6px;
   align-items: baseline;
   font-size: 11px;
+  flex: 0 0 auto;
 }
 .chip-key { color: var(--dim); font-size: 9px; letter-spacing: 0.16em; }
 #status-value.ok { color: var(--green); }
@@ -102,9 +104,22 @@ body::after {
   padding: 0 12px;
   border-bottom: var(--px) solid var(--line);
   background: #070c14;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
-.crumbs { color: var(--cyan); font-size: 11px; letter-spacing: 0.12em; min-width: 180px; }
+.crumbs {
+  color: var(--cyan);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  min-width: 0;
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 0 auto;
+}
 .crumbs button {
   background: none; border: none; color: var(--dim); font: inherit; cursor: pointer; padding: 0 4px;
 }
@@ -155,6 +170,7 @@ body::after {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 390px;
   min-height: 0;
+  min-width: 0;
 }
 
 #world-wrap {
@@ -254,6 +270,11 @@ table.grid td { padding: 3px 4px; border-bottom: 1px dotted #16283a; vertical-al
 table.grid tr:hover td { background: #0d1a28; }
 table.grid tr.selected td { background: #12202f; color: #fff; }
 
+/* WebView2's default button text is black in this light-scheme page. Every list
+   row is a <button>, so set the readable ink colour explicitly and let the
+   .dim/.link/.pixel-btn classes override it where intended. */
+button { color: var(--ink); }
+
 .entity-list { display: flex; flex-direction: column; gap: 4px; }
 .entity {
   display: grid;
@@ -296,9 +317,12 @@ table.grid tr.selected td { background: #12202f; color: #fff; }
 ::-webkit-scrollbar-thumb { background: #1d3048; border: 1px solid #0a111c; }
 ::-webkit-scrollbar-thumb:hover { background: #2b4a6b; }
 
+@media (max-width: 1100px) {
+  .chip.hide-narrow { display: none; }
+}
+
 @media (max-width: 1050px) {
   #stage { grid-template-columns: minmax(0,1fr) 320px; }
-  .hud-chips .chip:nth-child(n+4) { display: none; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -342,7 +366,11 @@ body:has(#demo-banner:not(.hidden)) { padding-top: 21px; }
 .dot.anomalous, .swatch.anomalous, .ticker-item.anomalous { color: var(--yellow); }
 .dot.suspicious, .swatch.suspicious, .ticker-item.suspicious { color: var(--orange); }
 .dot.verified, .swatch.verified, .ticker-item.verified { color: var(--red); }
-.swatch.cyan, .dot.cyan, .ticker-item.familiar { background: var(--green); }
+.swatch.familiar { background: var(--green); }
+.swatch.new { background: var(--cyan); }
+.swatch.anomalous { background: var(--yellow); }
+.swatch.suspicious { background: var(--orange); }
+.swatch.verified { background: var(--red); }
 .swatch.green, .dot.green { background: var(--green); }
 .swatch.magenta, .dot.magenta { background: var(--magenta); }
 .swatch.yellow, .dot.yellow { background: var(--yellow); }
@@ -421,6 +449,8 @@ body:has(#demo-banner:not(.hidden)) { padding-top: 21px; }
 
 .entity.static { cursor: default; }
 .entity.static:hover { border-color: var(--line); }
+.entity.observed { border-style: dashed; opacity: 0.82; }
+.entity.observed:hover { border-color: var(--yellow); opacity: 1; }
 
 .process-card { border: 1px solid var(--line); background: #080f19; padding: 6px 8px; margin-bottom: 4px; }
 .process-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 10px; margin-bottom: 4px; }

@@ -42,11 +42,7 @@ impl BaselineState {
 
     /// First trustworthy inventory. Writes every observation with origin=seed
     /// and no notifications, then marks the baseline as initialized.
-    pub fn seed(
-        &mut self,
-        store: &mut Store,
-        collection: &Collection,
-    ) -> Result<(), String> {
+    pub fn seed(&mut self, store: &mut Store, collection: &Collection) -> Result<(), String> {
         let now = now_ms();
         let mut exes = HashSet::new();
         for process in &collection.processes {
@@ -80,8 +76,11 @@ impl BaselineState {
                 let _ = key;
             }
         }
-        let by_pid: HashMap<u32, &ProcessSample> =
-            collection.processes.iter().map(|value| (value.pid, value)).collect();
+        let by_pid: HashMap<u32, &ProcessSample> = collection
+            .processes
+            .iter()
+            .map(|value| (value.pid, value))
+            .collect();
         for child in &collection.processes {
             if let (Some(child_exe), Some(parent)) = (&child.exe, by_pid.get(&child.parent_pid)) {
                 if let Some(parent_exe) = &parent.exe {
@@ -294,12 +293,13 @@ impl BaselineState {
                 .collect();
             let mut pairs = HashSet::new();
             for child in &collection.processes {
-                let (Some(child_exe), Some(parent)) =
-                    (&child.exe, by_pid.get(&child.parent_pid))
+                let (Some(child_exe), Some(parent)) = (&child.exe, by_pid.get(&child.parent_pid))
                 else {
                     continue;
                 };
-                let Some(parent_exe) = &parent.exe else { continue };
+                let Some(parent_exe) = &parent.exe else {
+                    continue;
+                };
                 if parent_exe.eq_ignore_ascii_case(child_exe) {
                     continue;
                 }
@@ -377,8 +377,12 @@ impl BaselineState {
                 }
             }
             for (lower, (exe, count, destinations)) in connected_exes {
-                let Some(fact) = enrichment.lookup(&exe) else { continue };
-                let Some(signature) = fact.signature.as_deref() else { continue };
+                let Some(fact) = enrichment.lookup(&exe) else {
+                    continue;
+                };
+                let Some(signature) = fact.signature.as_deref() else {
+                    continue;
+                };
                 if !signature_problem(signature) {
                     continue;
                 }
@@ -482,12 +486,7 @@ fn listener_key(protocol: &str, local_addr: &str, port: u16) -> String {
 fn signature_problem(signature: &str) -> bool {
     matches!(
         signature,
-        "Unsigned"
-            | "Expired"
-            | "Revoked"
-            | "Untrusted root"
-            | "Wrong usage"
-            | "Invalid signature"
+        "Unsigned" | "Expired" | "Revoked" | "Untrusted root" | "Wrong usage" | "Invalid signature"
     ) || signature.starts_with("Invalid")
 }
 

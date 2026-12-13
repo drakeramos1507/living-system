@@ -10,7 +10,7 @@ use crate::model::{
     now_ms, Activity, Classification, ConnectionSample, Endpoint, ProcessSample, Protocol, Scope,
 };
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const SCHEMA: &str = r#"
@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS processes (
 );
 CREATE INDEX IF NOT EXISTS idx_processes_pid ON processes(pid);
 CREATE INDEX IF NOT EXISTS idx_processes_exe ON processes(exe);
+CREATE INDEX IF NOT EXISTS idx_processes_last_seen ON processes(last_seen);
 
 CREATE TABLE IF NOT EXISTS connections (
   key TEXT PRIMARY KEY,
@@ -179,6 +180,25 @@ pub struct StoredConnection {
     pub last_seen: i64,
 }
 
+/// A process row from the local history table. Rows are never deleted by the
+/// collector, so a terminated process remains inspectable after it disappears
+/// from the live process table.
+#[derive(Clone, Debug)]
+pub struct StoredProcess {
+    pub key: String,
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub name: String,
+    pub exe: Option<String>,
+    pub cmdline: Option<String>,
+    pub user: Option<String>,
+    pub created: Option<String>,
+    pub elevated: Option<bool>,
+    pub identity_quality: String,
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct NewNotification {
     pub rule: String,
@@ -281,7 +301,8 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("Cannot create data directory: {}", error))?;
         }
-        let conn = Connection::open(path).map_err(|error| format!("Cannot open database: {}", error))?;
+        let conn =
+            Connection::open(path).map_err(|error| format!("Cannot open database: {}", error))?;
         Self::finish(conn, path.to_path_buf())
     }
 
@@ -310,7 +331,9 @@ impl Store {
             .prepare("SELECT key, first_seen FROM connections")
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .map_err(|error| error.to_string())?;
         let mut out = HashMap::new();
         for row in rows {
@@ -452,11 +475,7 @@ impl Store {
         let rows = statement
             .query_map([], |row| {
                 Ok((
-                    format!(
-                        "{}|{}",
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?
-                    ),
+                    format!("{}|{}", row.get::<_, String>(0)?, row.get::<_, String>(1)?),
                     BaselineMark {
                         approved: row.get::<_, i64>(2)? != 0,
                         origin: row.get(3)?,
@@ -531,7 +550,12 @@ impl Store {
     }
 
     /// Inserts a baseline row or refreshes last_seen. Returns true if the row is new.
-    pub fn record_executable(&self, path: &str, sha256: Option<&str>, origin: &str) -> Result<bool, String> {
+    pub fn record_executable(
+        &self,
+        path: &str,
+        sha256: Option<&str>,
+        origin: &str,
+    ) -> Result<bool, String> {
         let ts = now_ms();
         let inserted = self
             .conn
@@ -662,6 +686,54 @@ impl Store {
         Ok(())
     }
 
+    pub fn process_by_key(&self, key: &str) -> Result<Option<StoredProcess>, String> {
+        self.conn
+            .query_row(
+                "SELECT key, pid, parent_pid, name, exe, cmdline, user, created, elevated,
+                        identity_quality, first_seen, last_seen
+                 FROM processes WHERE key = ?1",
+                [key],
+                stored_process_from_row,
+            )
+            .optional()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Recently observed process rows that are not part of the current snapshot.
+    /// This is how a terminated process stays reachable from the UI without
+    /// pretending it is still running.
+    pub fn recent_processes(
+        &self,
+        current: &HashSet<String>,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredProcess>, String> {
+        let fetch = (limit.saturating_mul(2)).saturating_add(current.len());
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT key, pid, parent_pid, name, exe, cmdline, user, created, elevated,
+                        identity_quality, first_seen, last_seen
+                 FROM processes WHERE last_seen >= ?1 ORDER BY last_seen DESC LIMIT ?2",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![since, fetch as i64], stored_process_from_row)
+            .map_err(|error| error.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let process = row.map_err(|error| error.to_string())?;
+            if current.contains(&process.key) {
+                continue;
+            }
+            out.push(process);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     pub fn upsert_connections(&mut self, connections: &[StoredConnection]) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|error| error.to_string())?;
         {
@@ -693,7 +765,9 @@ impl Store {
                         row.last_seen
                     ])
                     .map_err(|error| error.to_string())?;
-                self.first_seen.entry(row.key.clone()).or_insert(row.first_seen);
+                self.first_seen
+                    .entry(row.key.clone())
+                    .or_insert(row.first_seen);
             }
         }
         tx.commit().map_err(|error| error.to_string())?;
@@ -740,7 +814,9 @@ impl Store {
     pub fn load_file_facts(&self) -> Result<Vec<FileFact>, String> {
         let mut statement = self
             .conn
-            .prepare("SELECT path, size, mtime, sha256, signature, error, checked_at FROM file_facts")
+            .prepare(
+                "SELECT path, size, mtime, sha256, signature, error, checked_at FROM file_facts",
+            )
             .map_err(|error| error.to_string())?;
         let rows = statement
             .query_map([], |row| {
@@ -852,7 +928,10 @@ impl Store {
 
     pub fn acknowledge_all(&mut self) -> Result<usize, String> {
         self.conn
-            .execute("UPDATE notifications SET acknowledged = 1 WHERE acknowledged = 0", [])
+            .execute(
+                "UPDATE notifications SET acknowledged = 1 WHERE acknowledged = 0",
+                [],
+            )
             .map_err(|error| error.to_string())
     }
 
@@ -1047,7 +1126,10 @@ impl Store {
     ) -> Result<usize, String> {
         let mut removed = self
             .conn
-            .execute("DELETE FROM connections WHERE last_seen < ?1", [connection_cutoff])
+            .execute(
+                "DELETE FROM connections WHERE last_seen < ?1",
+                [connection_cutoff],
+            )
             .map_err(|error| error.to_string())?;
         removed += self
             .conn
@@ -1083,12 +1165,31 @@ impl Store {
             .map_err(|error| error.to_string())?;
         let notifications = self
             .conn
-            .query_row("SELECT COUNT(*) FROM notifications WHERE acknowledged = 0", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM notifications WHERE acknowledged = 0",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|error| error.to_string())?;
         Ok((processes, connections, notifications))
     }
+}
+
+fn stored_process_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredProcess> {
+    Ok(StoredProcess {
+        key: row.get(0)?,
+        pid: row.get::<_, i64>(1)? as u32,
+        parent_pid: row.get::<_, i64>(2)? as u32,
+        name: row.get(3)?,
+        exe: row.get(4)?,
+        cmdline: row.get(5)?,
+        user: row.get(6)?,
+        created: row.get(7)?,
+        elevated: row.get::<_, Option<i64>>(8)?.map(|value| value != 0),
+        identity_quality: row.get(9)?,
+        first_seen: row.get(10)?,
+        last_seen: row.get(11)?,
+    })
 }
 
 impl From<&ConnectionSample> for StoredConnection {
@@ -1140,7 +1241,11 @@ mod tests {
             state: "ESTABLISHED".to_string(),
             local,
             remote: Some(remote),
-            scope: crate::net::classify_scope(None, &Endpoint::new("10.0.0.5", 50000), Activity::Active),
+            scope: crate::net::classify_scope(
+                None,
+                &Endpoint::new("10.0.0.5", 50000),
+                Activity::Active,
+            ),
             activity: Activity::Active,
             pid: 100,
             process_key: Some("100:abc".to_string()),
@@ -1158,6 +1263,24 @@ mod tests {
         assert_eq!(processes, 1);
         assert_eq!(connections, 1);
         assert!(store.first_seen_map().contains_key("conn-1"));
+    }
+
+    #[test]
+    fn terminated_processes_remain_queryable() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.upsert_processes(&[sample_process()]).unwrap();
+        let stored = store
+            .process_by_key("100:abc")
+            .unwrap()
+            .expect("stored process");
+        assert_eq!(stored.exe.as_deref(), Some(r"C:\demo.exe"));
+        assert_eq!(stored.elevated, Some(false));
+        let current = HashSet::new();
+        let recent = store.recent_processes(&current, 0, 10).unwrap();
+        assert_eq!(recent.len(), 1);
+        let mut current = HashSet::new();
+        current.insert("100:abc".to_string());
+        assert!(store.recent_processes(&current, 0, 10).unwrap().is_empty());
     }
 
     #[test]
@@ -1197,7 +1320,12 @@ mod tests {
     fn classification_roundtrip() {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .set_classification("executable", r"C:\demo.exe", Classification::Suspicious, Some("test"))
+            .set_classification(
+                "executable",
+                r"C:\demo.exe",
+                Classification::Suspicious,
+                Some("test"),
+            )
             .unwrap();
         let rows = store.classifications().unwrap();
         assert!(rows.contains_key(&("executable".to_string(), r"C:\demo.exe".to_string())));

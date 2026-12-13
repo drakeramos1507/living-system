@@ -60,7 +60,10 @@ impl Collector {
 
         for raw in &raw_processes {
             let (key, quality) = if raw.created_ticks > 0 {
-                (format!("{}:{:x}", raw.pid, raw.created_ticks), "pid+creation-time")
+                (
+                    format!("{}:{:x}", raw.pid, raw.created_ticks),
+                    "pid+creation-time",
+                )
             } else {
                 (format!("{}:pid-only", raw.pid), "pid-only")
             };
@@ -174,16 +177,15 @@ impl Collector {
         for row in win::tcp_connections() {
             let local_addr = format_addr(&row.local_addr, row.v6);
             let local = Endpoint::new(local_addr, row.local_port);
-            let remote = if row.remote_port == 0
-                && (row.remote_addr.iter().all(|&value| value == 0))
-            {
-                None
-            } else {
-                Some(Endpoint::new(
-                    format_addr(&row.remote_addr, row.v6),
-                    row.remote_port,
-                ))
-            };
+            let remote =
+                if row.remote_port == 0 && (row.remote_addr.iter().all(|&value| value == 0)) {
+                    None
+                } else {
+                    Some(Endpoint::new(
+                        format_addr(&row.remote_addr, row.v6),
+                        row.remote_port,
+                    ))
+                };
             push(
                 Protocol::Tcp,
                 tcp_state_name(row.state),
@@ -202,7 +204,7 @@ impl Collector {
             errors.push("No TCP or UDP endpoints were returned.".to_string());
         }
 
-        if self.tick % 10 == 0 || self.interfaces.is_empty() {
+        if self.tick.is_multiple_of(10) || self.interfaces.is_empty() {
             let adapters = win::interfaces();
             if !adapters.is_empty() {
                 self.interfaces = adapters
@@ -286,7 +288,10 @@ mod tests {
             normalize_path(r"\\?\C:\Windows\System32\notepad.exe"),
             r"C:\Windows\System32\notepad.exe"
         );
-        assert_eq!(normalize_path(r"C:\Windows\notepad.exe"), r"C:\Windows\notepad.exe");
+        assert_eq!(
+            normalize_path(r"C:\Windows\notepad.exe"),
+            r"C:\Windows\notepad.exe"
+        );
     }
 
     #[test]
@@ -300,7 +305,10 @@ mod tests {
     fn collection_uses_real_apis() {
         let mut collector = Collector::new();
         let sample = collector.collect();
-        assert!(!sample.processes.is_empty(), "expected a non-empty process table");
+        assert!(
+            !sample.processes.is_empty(),
+            "expected a non-empty process table"
+        );
         assert!(sample.duration_ms < 10_000);
         for connection in &sample.connections {
             assert!(!connection.local.address.is_empty());
@@ -310,7 +318,10 @@ mod tests {
         }
         for process in &sample.processes {
             if let Some(created) = &process.created {
-                assert!(created.contains('T'), "creation time should be ISO formatted");
+                assert!(
+                    created.contains('T'),
+                    "creation time should be ISO formatted"
+                );
             }
         }
     }

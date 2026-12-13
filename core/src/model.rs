@@ -123,7 +123,7 @@ impl Classification {
         }
     }
 
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn from_key(value: &str) -> Option<Self> {
         match value {
             "familiar" | "green" => Some(Classification::Familiar),
             "new" | "cyan" => Some(Classification::New),
@@ -217,14 +217,28 @@ pub struct Collection {
     pub duplicates: usize,
 }
 
+const ISO_SECONDS: &[time::format_description::FormatItem<'static>] =
+    time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
+
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+fn format_utc(value: time::OffsetDateTime) -> Option<String> {
+    value.format(ISO_SECONDS).ok()
 }
 
 pub fn iso_from_ms(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .ok()
+        .and_then(format_utc)
         .unwrap_or_else(|| "—".to_string())
+}
+
+pub fn iso_from_unix_seconds(secs: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(secs)
+        .ok()
+        .and_then(format_utc)
 }
 
 /// Stable, collision-resistant key for records assembled during a snapshot.
@@ -256,12 +270,28 @@ mod tests {
     #[test]
     fn classification_severity_is_monotonic() {
         assert!(Classification::Verified.max(Classification::New).severity() == 4);
-        assert!(Classification::Familiar.max(Classification::Anomalous).severity() == 2);
+        assert!(
+            Classification::Familiar
+                .max(Classification::Anomalous)
+                .severity()
+                == 2
+        );
     }
 
     #[test]
     fn stable_key_is_stable_and_distinct() {
         assert_eq!(stable_key(&["a", "b"]), stable_key(&["a", "b"]));
         assert_ne!(stable_key(&["a", "b"]), stable_key(&["a", "c"]));
+    }
+
+    #[test]
+    fn utc_timestamps_are_iso_8601() {
+        assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_from_ms(-1), "1969-12-31T23:59:59Z");
+        assert_eq!(
+            iso_from_unix_seconds(1_767_225_600).as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        assert_eq!(iso_from_unix_seconds(i64::MAX), None);
     }
 }

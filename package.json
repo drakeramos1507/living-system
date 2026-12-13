@@ -2,7 +2,12 @@
   "name": "living-system",
   "private": true,
   "version": "0.1.0",
+  "description": "Local, read-only Windows host observatory for network and process activity",
+  "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

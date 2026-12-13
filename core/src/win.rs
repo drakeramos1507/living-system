@@ -242,8 +242,11 @@ extern "system" {
 
 #[link(name = "advapi32")]
 extern "system" {
-    fn OpenProcessToken(ProcessHandle: HANDLE, DesiredAccess: u32, TokenHandle: *mut HANDLE)
-        -> BOOL;
+    fn OpenProcessToken(
+        ProcessHandle: HANDLE,
+        DesiredAccess: u32,
+        TokenHandle: *mut HANDLE,
+    ) -> BOOL;
     fn GetTokenInformation(
         TokenHandle: HANDLE,
         TokenInformationClass: i32,
@@ -308,11 +311,17 @@ static WINTRUST_ACTION_GENERIC_VERIFY_V2: GUID = GUID {
 };
 
 pub fn wide(value: &str) -> Vec<u16> {
-    OsStr::new(value).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn wide_path(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 pub fn filetime_u64(ft: FILETIME) -> u64 {
@@ -326,7 +335,7 @@ pub fn filetime_iso(ft: FILETIME) -> Option<String> {
     }
     let unix_100ns = ticks as i128 - 116_444_736_000_000_000i128;
     let secs = (unix_100ns / 10_000_000) as i64;
-    chrono::DateTime::from_timestamp(secs, 0).map(|d| d.to_rfc3339())
+    crate::model::iso_from_unix_seconds(secs)
 }
 
 #[derive(Clone)]
@@ -360,7 +369,9 @@ fn image_path(handle: HANDLE) -> Option<PathBuf> {
     if ok == 0 || size == 0 {
         return None;
     }
-    Some(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+    Some(PathBuf::from(String::from_utf16_lossy(
+        &buf[..size as usize],
+    )))
 }
 
 fn times(handle: HANDLE) -> Option<(FILETIME, u64, u64)> {
@@ -375,11 +386,7 @@ fn times(handle: HANDLE) -> Option<(FILETIME, u64, u64)> {
     if ok == 0 {
         return None;
     }
-    Some((
-        creation,
-        filetime_u64(kernel),
-        filetime_u64(user),
-    ))
+    Some((creation, filetime_u64(kernel), filetime_u64(user)))
 }
 
 fn memory_handle(handle: HANDLE) -> u64 {
@@ -485,13 +492,7 @@ pub fn command_line(pid: u32) -> Option<String> {
     }
     let mut buf = vec![0u8; size as usize];
     let status = unsafe {
-        NtQueryInformationProcess(
-            handle,
-            60,
-            buf.as_mut_ptr() as *mut c_void,
-            size,
-            &mut size,
-        )
+        NtQueryInformationProcess(handle, 60, buf.as_mut_ptr() as *mut c_void, size, &mut size)
     };
     unsafe { CloseHandle(handle) };
     if status < 0 {
@@ -789,11 +790,7 @@ pub fn system_times() -> Option<(u64, u64, u64)> {
     if ok == 0 {
         return None;
     }
-    Some((
-        filetime_u64(idle),
-        filetime_u64(kernel),
-        filetime_u64(user),
-    ))
+    Some((filetime_u64(idle), filetime_u64(kernel), filetime_u64(user)))
 }
 
 fn tcp_table(af: u32) -> Vec<u8> {
@@ -836,14 +833,7 @@ fn tcp_table(af: u32) -> Vec<u8> {
 fn udp_table(af: u32) -> Vec<u8> {
     let mut size = 0u32;
     unsafe {
-        GetExtendedUdpTable(
-            ptr::null_mut(),
-            &mut size,
-            0,
-            af,
-            UDP_TABLE_OWNER_PID,
-            0,
-        );
+        GetExtendedUdpTable(ptr::null_mut(), &mut size, 0, af, UDP_TABLE_OWNER_PID, 0);
     }
     if size == 0 {
         return Vec::new();
@@ -898,7 +888,9 @@ pub fn tcp_connections() -> Vec<RawTcp> {
             if offset + row_size > v4.len() {
                 break;
             }
-            let row = unsafe { ptr::read_unaligned(v4[offset..].as_ptr() as *const MIB_TCPROW_OWNER_PID) };
+            let row = unsafe {
+                ptr::read_unaligned(v4[offset..].as_ptr() as *const MIB_TCPROW_OWNER_PID)
+            };
             let mut local = [0u8; 16];
             local[..4].copy_from_slice(&row.dwLocalAddr.to_ne_bytes());
             let mut remote = [0u8; 16];
@@ -923,7 +915,9 @@ pub fn tcp_connections() -> Vec<RawTcp> {
             if offset + row_size > v6.len() {
                 break;
             }
-            let row = unsafe { ptr::read_unaligned(v6[offset..].as_ptr() as *const MIB_TCP6ROW_OWNER_PID) };
+            let row = unsafe {
+                ptr::read_unaligned(v6[offset..].as_ptr() as *const MIB_TCP6ROW_OWNER_PID)
+            };
             out.push(RawTcp {
                 v6: true,
                 state: row.dwState,
@@ -949,7 +943,9 @@ pub fn udp_endpoints() -> Vec<RawUdp> {
             if offset + row_size > v4.len() {
                 break;
             }
-            let row = unsafe { ptr::read_unaligned(v4[offset..].as_ptr() as *const MIB_UDPROW_OWNER_PID) };
+            let row = unsafe {
+                ptr::read_unaligned(v4[offset..].as_ptr() as *const MIB_UDPROW_OWNER_PID)
+            };
             let mut local = [0u8; 16];
             local[..4].copy_from_slice(&row.dwLocalAddr.to_ne_bytes());
             out.push(RawUdp {
@@ -969,7 +965,9 @@ pub fn udp_endpoints() -> Vec<RawUdp> {
             if offset + row_size > v6.len() {
                 break;
             }
-            let row = unsafe { ptr::read_unaligned(v6[offset..].as_ptr() as *const MIB_UDP6ROW_OWNER_PID) };
+            let row = unsafe {
+                ptr::read_unaligned(v6[offset..].as_ptr() as *const MIB_UDP6ROW_OWNER_PID)
+            };
             out.push(RawUdp {
                 v6: true,
                 local_addr: row.ucLocalAddr,

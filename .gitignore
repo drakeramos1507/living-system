@@ -1,7 +1,32 @@
-target/
-node_modules/
-dist/
+# Build output
+/target/
+/dist/
+/node_modules/
+**/*.rs.bk
+
+# Local telemetry, databases and backups
 *.db
 *.db-wal
 *.db-shm
-screenshots/
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# Real-host captures are never committed; demo screenshots live in docs/
+/screenshots/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.pfx
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

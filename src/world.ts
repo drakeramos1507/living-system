@@ -1,7 +1,5 @@
-import type { GroupView, ViewState } from "./types";
+import type { GroupView, ProcessCardView, ViewState } from "./types";
 
-const W = 1280;
-const H = 760;
 const CLASS_COLOR: Record<string, string> = {
   familiar: "#59ff7a",
   new: "#35f0ff",
@@ -18,6 +16,16 @@ const ACCENT: Record<string, string> = {
   red: "#ff3b3b",
 };
 
+const MARGIN = 18;
+const HEADER = 68;
+// Bottom space stays clear for the HTML hint and colour legend that sit over
+// the canvas, so canvas cards never paint underneath their text.
+const FOOTER = 52;
+const GAP = 12;
+const CARD_H = 150;
+const MIN_ZOOM = 0.75;
+const MAX_ZOOM = 1.6;
+
 interface Rect {
   x: number;
   y: number;
@@ -25,14 +33,18 @@ interface Rect {
   h: number;
 }
 
-interface GroupBox {
+type EntityKind = "group" | "process";
+
+interface CardHit {
   rect: Rect;
-  group: GroupView;
+  kind: EntityKind;
+  key: string;
 }
 
 interface Callbacks {
   onRegion(key: string): void;
   onGroup(key: string): void;
+  onProcess(key: string): void;
   onOverview(): void;
 }
 
@@ -41,31 +53,45 @@ interface Point {
   y: number;
 }
 
+interface Layout {
+  items: number;
+  w: number;
+  h: number;
+  cols: number;
+  rows: number;
+  contentH: number;
+  maxScroll: number;
+}
+
 export class World {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private callbacks: Callbacks;
   private view: ViewState | null = null;
   private groups: GroupView[] = [];
+  private processes: ProcessCardView[] = [];
   private mode: "overview" | "region" = "overview";
   private region: string | null = null;
   private selectedGroup: string | null = null;
-  private hover: string | null = null;
+  private selectedProcess: string | null = null;
+  private hover: { kind: EntityKind; key: string } | null = null;
   private hoverBack = false;
   private regionRects: { rect: Rect; key: string }[] = [];
-  private groupBoxes: GroupBox[] = [];
+  private cards: CardHit[] = [];
   private backRect: Rect = { x: 0, y: 0, w: 0, h: 0 };
-  private camera = { zoom: 1, panX: 0, panY: 0 };
+  private zoom = 1;
+  private scrollY = 0;
   private dragging = false;
   private dragStart: Point = { x: 0, y: 0 };
-  private dragOrigin: Point = { x: 0, y: 0 };
+  private dragOriginScroll = 0;
   private moved = false;
   private cssW = 800;
   private cssH = 500;
   private dpr = 1;
   private lastDraw = 0;
-  private slotKeys: (string | null)[] = Array.from({ length: 30 }, () => null);
-  private slotByKey = new Map<string, number>();
+  private frames = 0;
+  private fps = 0;
+  private fpsSince = performance.now();
   private stars: { x: number; y: number; b: number }[] = [];
   private resizeObserver: ResizeObserver;
 
@@ -95,25 +121,63 @@ export class World {
 
   setGroups(groups: GroupView[]) {
     this.groups = groups;
-    this.reconcileSlots();
+  }
+
+  setProcesses(processes: ProcessCardView[]) {
+    this.processes = processes;
   }
 
   setMode(mode: "overview" | "region", region: string | null) {
     this.mode = mode;
     this.region = region;
     this.hover = null;
-    this.camera = { zoom: 1, panX: 0, panY: 0 };
+    this.zoom = 1;
+    this.scrollY = 0;
     this.selectedGroup = null;
+    this.selectedProcess = null;
   }
 
-  setSelected(groupKey: string | null) {
+  setSelectedGroup(groupKey: string | null) {
     this.selectedGroup = groupKey;
+  }
+
+  setSelectedProcess(processKey: string | null) {
+    this.selectedProcess = processKey;
+  }
+
+  /** Scroll the card grid so the selected group is on screen without resetting zoom. */
+  revealGroup(groupKey: string) {
+    this.reveal(this.groups.findIndex((group) => group.key === groupKey));
+  }
+
+  /** Scroll the card grid so the selected process card is on screen. */
+  revealProcess(processKey: string) {
+    this.reveal(this.processes.findIndex((process) => process.key === processKey));
+  }
+
+  private reveal(index: number) {
+    if (index < 0) return;
+    const layout = this.layout();
+    const row = Math.floor(index / layout.cols);
+    this.scrollY = Math.min(layout.maxScroll, Math.max(0, row * (layout.h + GAP)));
   }
 
   focusRegion(region: string | null) {
     this.mode = region ? "region" : "overview";
     this.region = region;
-    this.camera = { zoom: 1, panX: 0, panY: 0 };
+    this.zoom = 1;
+    this.scrollY = 0;
+  }
+
+  /** Ctrl+0: back to the default card scale and the start of the list. */
+  resetZoom() {
+    this.zoom = 1;
+    this.scrollY = 0;
+  }
+
+  /** Renderer draw rate, measured from completed draws rather than assumed. */
+  getFps(): number {
+    return this.fps;
   }
 
   private resize() {
@@ -149,27 +213,70 @@ export class World {
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
+  private entityRegion(): boolean {
+    return (
+      this.mode === "region" && (this.region === "network" || this.region === "processes")
+    );
+  }
+
+  private layout(): Layout {
+    const items = this.region === "processes" ? this.processes.length : this.groups.length;
+    const h = CARD_H * this.zoom;
+    const minW = 240 * this.zoom;
+    const cols = Math.max(
+      1,
+      Math.floor((this.cssW - MARGIN * 2 + GAP) / (minW + GAP)),
+    );
+    // Stretch cards to use the available width, but do not let a single column
+    // become an absurdly wide billboard on a very wide canvas.
+    const available = this.cssW - MARGIN * 2 - GAP * (cols - 1);
+    const w = Math.min(340 * this.zoom, available / cols);
+    const rows = Math.max(1, Math.ceil(items / cols));
+    const contentH = HEADER + rows * (h + GAP) + FOOTER;
+    return {
+      items,
+      w,
+      h,
+      cols,
+      rows,
+      contentH,
+      maxScroll: Math.max(0, contentH - this.cssH),
+    };
+  }
+
+  private clampScroll() {
+    const max = this.layout().maxScroll;
+    this.scrollY = Math.min(max, Math.max(0, this.scrollY));
+  }
+
   private pointerMove(event: PointerEvent) {
     const point = this.local(event);
     if (this.dragging) {
-      const dx = point.x - this.dragStart.x;
       const dy = point.y - this.dragStart.y;
-      if (Math.abs(dx) + Math.abs(dy) > 4) this.moved = true;
-      this.camera.panX = this.dragOrigin.x + dx;
-      this.camera.panY = this.dragOrigin.y + dy;
-      this.clampCamera();
+      if (Math.abs(dy) > 3) this.moved = true;
+      this.scrollY = this.dragOriginScroll - dy;
+      this.clampScroll();
       return;
     }
     this.hover = null;
     this.hoverBack = this.mode === "region" && inRect(point, this.backRect);
     if (this.mode === "overview") {
       const tile = this.regionRects.find((value) => inRect(point, value.rect));
-      this.hover = tile ? `region:${tile.key}` : null;
-    } else {
-      const box = this.groupBoxes.find((value) => inRect(point, value.rect));
-      this.hover = box ? box.group.key : null;
+      this.hover = tile ? { kind: "group", key: `region:${tile.key}` } : null;
+    } else if (this.entityRegion()) {
+      const card = this.cards.find((value) => inRect(point, value.rect));
+      this.hover = card ? { kind: card.kind, key: card.key } : null;
     }
-    this.canvas.style.cursor = this.hover || this.hoverBack ? "pointer" : this.mode === "region" ? "grab" : "crosshair";
+    this.canvas.style.cursor =
+      this.hover || this.hoverBack
+        ? "pointer"
+        : this.entityRegion()
+          ? this.layout().maxScroll > 0
+            ? "grab"
+            : "default"
+          : this.mode === "region"
+            ? "grab"
+            : "crosshair";
   }
 
   private pointerDown(event: PointerEvent) {
@@ -177,9 +284,11 @@ export class World {
     this.dragging = true;
     this.moved = false;
     this.dragStart = point;
-    this.dragOrigin = { x: this.camera.panX, y: this.camera.panY };
+    this.dragOriginScroll = this.scrollY;
     this.canvas.setPointerCapture(event.pointerId);
-    this.canvas.style.cursor = "grabbing";
+    if (this.entityRegion() && this.layout().maxScroll > 0) {
+      this.canvas.style.cursor = "grabbing";
+    }
   }
 
   private pointerUp(event: PointerEvent) {
@@ -197,59 +306,48 @@ export class World {
       this.callbacks.onOverview();
       return;
     }
-    const box = this.groupBoxes.find((value) => inRect(point, value.rect));
-    if (box) this.callbacks.onGroup(box.group.key);
+    if (!this.entityRegion()) return;
+    const card = this.cards.find((value) => inRect(point, value.rect));
+    if (!card) return;
+    if (card.kind === "group") this.callbacks.onGroup(card.key);
+    else this.callbacks.onProcess(card.key);
   }
 
   private wheel(event: WheelEvent) {
-    if (this.mode !== "region" || !this.region || this.region === "history") return;
-    const groupRegion = this.region === "network" || this.region === "processes";
-    if (!groupRegion) return;
+    if (!this.entityRegion()) return;
     event.preventDefault();
-    const point = this.local(event);
-    const current = this.scale();
-    const world = this.screenToWorld(point.x, point.y);
-    const next = Math.min(2.6, Math.max(0.6, this.camera.zoom * (event.deltaY > 0 ? 0.9 : 1.1)));
-    this.camera.zoom = next;
-    const nextScale = this.scale();
-    this.camera.panX += (world.x - W / 2) * (current - nextScale);
-    this.camera.panY += (world.y - H / 2) * (current - nextScale);
-    this.clampCamera();
-  }
-
-  private scale(): number {
-    return Math.min(this.cssW / W, this.cssH / H) * this.camera.zoom;
-  }
-
-  private cameraOffset(): Point {
-    const scale = this.scale();
-    return {
-      x: (this.cssW - W * scale) / 2 + this.camera.panX,
-      y: (this.cssH - H * scale) / 2 + this.camera.panY,
-    };
-  }
-
-  private screenToWorld(x: number, y: number): Point {
-    const scale = this.scale();
-    const offset = this.cameraOffset();
-    return { x: (x - offset.x) / scale, y: (y - offset.y) / scale };
-  }
-
-  private clampCamera() {
-    const scale = this.scale();
-    const maxX = Math.max(0, (W * scale - this.cssW) / 2 + 120);
-    const maxY = Math.max(0, (H * scale - this.cssH) / 2 + 120);
-    this.camera.panX = Math.min(maxX, Math.max(-maxX, this.camera.panX));
-    this.camera.panY = Math.min(maxY, Math.max(-maxY, this.camera.panY));
+    const layout = this.layout();
+    if (event.ctrlKey) {
+      const point = this.local(event);
+      const oldZoom = this.zoom;
+      const factor = event.deltaY > 0 ? 0.9 : 1.1;
+      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, oldZoom * factor));
+      if (next === oldZoom) return;
+      const anchor = this.scrollY + Math.max(0, point.y - HEADER);
+      this.zoom = next;
+      this.scrollY = anchor * (next / oldZoom) - Math.max(0, point.y - HEADER);
+      this.clampScroll();
+      return;
+    }
+    if (layout.maxScroll <= 0) return;
+    this.scrollY = Math.min(layout.maxScroll, Math.max(0, this.scrollY + event.deltaY));
   }
 
   private loop(timestamp: number) {
     window.requestAnimationFrame((value) => this.loop(value));
     if (document.hidden || !this.view) return;
     const idle = this.mode === "overview" || this.view.paused;
-    const interval = idle ? 200 : 16;
+    const interval = idle ? 200 : 50;
     if (timestamp - this.lastDraw < interval) return;
     this.lastDraw = timestamp;
+    // Count actual draws rather than display refresh callbacks, so the HUD
+    // frame rate describes the observatory, not the monitor.
+    this.frames += 1;
+    if (timestamp - this.fpsSince >= 1000) {
+      this.fps = Math.round((this.frames * 1000) / (timestamp - this.fpsSince));
+      this.frames = 0;
+      this.fpsSince = timestamp;
+    }
     this.draw(timestamp);
   }
 
@@ -331,7 +429,8 @@ export class World {
         w: tileW,
         h: tileH,
       };
-      const hovered = this.hover === `region:${region.key}`;
+      const hovered =
+        this.hover?.kind === "group" && this.hover.key === `region:${region.key}`;
       const accent = ACCENT[region.accent] ?? "#35f0ff";
       const planned = region.status === "planned";
       ctx.fillStyle = planned ? "#060a10" : "#08101c";
@@ -377,7 +476,7 @@ export class World {
       } else {
         ctx.fillStyle = "#3d5165";
         ctx.font = "9px Consolas, monospace";
-        ctx.fillText("NOT COLLECTED IN MILESTONE 1", rect.x + 12, rect.y + rect.h - 24);
+        ctx.fillText("NO COLLECTOR IN THIS BUILD", rect.x + 12, rect.y + rect.h - 24);
       }
       if (region.status === "partial") {
         ctx.fillStyle = "#ff2e88";
@@ -398,7 +497,7 @@ export class World {
     this.drawRegionHeader(ctx, region.name, region.status, accent);
 
     if (region.key === "network" || region.key === "processes") {
-      this.drawGroupWorld(ctx, region.key, timestamp);
+      this.drawEntityWorld(ctx, region.key, timestamp);
     } else if (region.key === "history") {
       this.drawHistory(ctx);
     } else if (region.key === "perimeter" && region.count > 0) {
@@ -422,100 +521,159 @@ export class World {
     ctx.fillText(`${name} // LEVEL 2`, 160, 30);
     ctx.fillStyle = "#6f8aa6";
     ctx.font = "9px Consolas, monospace";
-    ctx.fillText(status === "planned" ? "NO TELEMETRY" : "GROUPED ENTITIES / SEMANTIC ZOOM", this.cssW - 20, 30);
-    ctx.textAlign = "right";
-    ctx.fillText("DRAG PAN · WHEEL ZOOM · CLICK INSPECT", this.cssW - 20, 46);
-    ctx.textAlign = "left";
+    if (this.cssW > 720) {
+      ctx.textAlign = "right";
+      ctx.fillText(
+        status === "planned" ? "NO TELEMETRY" : "INDIVIDUAL ENTITIES / STABLE CARD GRID",
+        this.cssW - 20,
+        30,
+      );
+      if (this.cssW > 760) {
+        ctx.fillStyle = "#4a6076";
+        ctx.fillText("CTRL+WHEEL ZOOM · CTRL+0 RESET", this.cssW - 20, 46);
+      }
+      ctx.textAlign = "left";
+    }
   }
 
-  private drawGroupWorld(ctx: CanvasRenderingContext2D, region: string, timestamp: number) {
-    const offset = this.cameraOffset();
-    const scale = this.scale();
+  private drawEntityWorld(ctx: CanvasRenderingContext2D, region: string, timestamp: number) {
+    const isProcess = region === "processes";
+    const items: (GroupView | ProcessCardView)[] = isProcess ? this.processes : this.groups;
+    const layout = this.layout();
+    if (this.scrollY > layout.maxScroll) this.scrollY = layout.maxScroll;
+    this.cards = [];
+
+    const listLabel = isProcess
+      ? layout.items === 1
+        ? "INSTANCE"
+        : "INSTANCES"
+      : layout.items === 1
+        ? "GROUP"
+        : "GROUPS";
+    const colLabel = layout.cols === 1 ? "COL" : "COLS";
+    const firstVisible = Math.min(
+      layout.items,
+      Math.floor(this.scrollY / (layout.h + GAP)) * layout.cols + 1,
+    );
+    const visibleRows = Math.ceil((this.cssH - HEADER - FOOTER) / (layout.h + GAP));
+    const lastVisible = Math.min(
+      layout.items,
+      firstVisible + visibleRows * layout.cols - 1,
+    );
+    ctx.fillStyle = "#6f8aa6";
+    ctx.font = "9px Consolas, monospace";
+    ctx.fillText(
+      layout.items === 0
+        ? `0 ${listLabel} · NO MATCHES`
+        : `${layout.items} ${listLabel} · ${layout.cols} ${colLabel} · SHOWING ${firstVisible}–${lastVisible}`,
+      160,
+      46,
+    );
+
     ctx.save();
-    ctx.translate(offset.x, offset.y);
-    ctx.scale(scale, scale);
-    ctx.strokeStyle = "rgba(29,48,72,0.6)";
-    ctx.strokeRect(0, 0, W, H);
-    ctx.fillStyle = "rgba(8,16,28,0.65)";
-    ctx.fillRect(0, 0, W, H);
+    ctx.beginPath();
+    ctx.rect(0, HEADER - 6, this.cssW, this.cssH - HEADER + 6 - FOOTER);
+    ctx.clip();
 
-    const visible = this.groups.slice(0, 30);
-    this.groupBoxes = [];
-    const selectedGroup = this.groups.find((value) => value.key === this.selectedGroup);
-    for (const group of visible) {
-      const slot = this.slotFor(group.key);
-      if (slot === null) continue;
-      const col = slot % 6;
-      const row = Math.floor(slot / 6);
-      const rect = { x: 40 + col * 200, y: 60 + row * 128, w: 176, h: 108 };
-      this.drawGroupCard(ctx, group, rect, timestamp, region === "network");
-      const screenRect = {
-        x: offset.x + rect.x * scale,
-        y: offset.y + rect.y * scale,
-        w: rect.w * scale,
-        h: rect.h * scale,
-      };
-      this.groupBoxes.push({ rect: screenRect, group });
-    }
-
-    if (region === "network" && selectedGroup) {
-      const slot = this.slotByKey.get(selectedGroup.key);
-      if (slot !== undefined) {
-        const col = slot % 6;
-        const row = Math.floor(slot / 6);
-        const x = 40 + col * 200 + 176;
-        const y = 60 + row * 128 + 54;
-        this.drawFlow(ctx, x, y, selectedGroup, timestamp);
+    const firstRow = Math.max(0, Math.floor((this.scrollY - HEADER) / (layout.h + GAP)));
+    const lastRow = Math.min(
+      layout.rows,
+      Math.ceil((this.scrollY + this.cssH - HEADER - FOOTER) / (layout.h + GAP)) + 1,
+    );
+    for (let row = firstRow; row < lastRow; row += 1) {
+      for (let col = 0; col < layout.cols; col += 1) {
+        const index = row * layout.cols + col;
+        if (index >= items.length) break;
+        const item = items[index];
+        const x = MARGIN + col * (layout.w + GAP);
+        const y = HEADER + row * (layout.h + GAP) - this.scrollY;
+        if (y + layout.h < HEADER - GAP || y > this.cssH) continue;
+        const selected = isProcess
+          ? (item as ProcessCardView).key === this.selectedProcess
+          : (item as GroupView).key === this.selectedGroup;
+        const hovered =
+          this.hover?.kind === (isProcess ? "process" : "group") &&
+          this.hover.key === (item as GroupView).key;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(this.zoom, this.zoom);
+        const cardW = layout.w / this.zoom;
+        if (isProcess) {
+          this.drawProcessCard(ctx, item as ProcessCardView, selected, hovered, timestamp, cardW);
+        } else {
+          this.drawGroupCard(
+            ctx,
+            item as GroupView,
+            selected,
+            hovered,
+            timestamp,
+            region === "network",
+            cardW,
+          );
+        }
+        ctx.restore();
+        this.cards.push({
+          rect: { x, y, w: layout.w, h: layout.h },
+          kind: isProcess ? "process" : "group",
+          key: (item as GroupView).key,
+        });
       }
     }
-
-    const hidden = this.groups.length - visible.length;
-    ctx.fillStyle = "#6f8aa6";
-    ctx.font = "10px Consolas, monospace";
-    ctx.fillText(
-      hidden > 0
-        ? `SHOWING 30 OF ${this.groups.length} GROUPS · ${hidden} MORE IN THE INSPECTOR LIST`
-        : `${this.groups.length} GROUPS · STABLE POSITIONS · LEVEL 2`,
-      40,
-      H - 18,
-    );
-    if (region === "network") {
-      ctx.fillStyle = "#4a6076";
-      ctx.font = "9px Consolas, monospace";
-      ctx.fillText("FLOW LINES ARE AGGREGATED OBSERVED SOCKETS, NOT PACKET CAPTURE", 40, H - 34);
-    }
     ctx.restore();
+
+    if (layout.items === 0) {
+      ctx.fillStyle = "#6f8aa6";
+      ctx.font = "11px Consolas, monospace";
+      ctx.fillText(
+        isProcess
+          ? "NO PROCESSES MATCH THE CURRENT SEARCH AND FILTERS."
+          : "NO GROUPS MATCH THE CURRENT SEARCH AND FILTERS.",
+        24,
+        HEADER + 24,
+      );
+    }
+
+    if (layout.maxScroll > 0) {
+      const trackTop = HEADER;
+      const trackH = this.cssH - HEADER - FOOTER;
+      const thumbH = Math.max(28, (trackH * trackH) / layout.contentH);
+      const thumbY = trackTop + (trackH - thumbH) * (this.scrollY / layout.maxScroll);
+      ctx.fillStyle = "#0a1622";
+      ctx.fillRect(this.cssW - 7, trackTop, 5, trackH);
+      ctx.fillStyle = "#2b4a6b";
+      ctx.fillRect(this.cssW - 7, thumbY, 5, thumbH);
+    }
   }
 
   private drawGroupCard(
     ctx: CanvasRenderingContext2D,
     group: GroupView,
-    rect: Rect,
+    selected: boolean,
+    hovered: boolean,
     timestamp: number,
     network: boolean,
+    w: number,
   ) {
+    const h = CARD_H;
     const color = CLASS_COLOR[group.classification] ?? "#59ff7a";
-    const selected = group.key === this.selectedGroup;
-    const hovered = group.key === this.hover;
     ctx.fillStyle = selected ? "#130a1c" : "#080f19";
-    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = selected ? "#ff2e88" : hovered ? "#35f0ff" : `${color}66`;
     ctx.lineWidth = selected ? 2 : 1;
-    ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
-
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
     ctx.fillStyle = color;
-    ctx.fillRect(rect.x, rect.y, rect.w, 2);
+    ctx.fillRect(0, 0, w, 2);
+
     if (group.newDestinations > 0) {
       const pulse = Math.floor(timestamp / 500) % 2 === 0;
       ctx.fillStyle = pulse ? "#35f0ff" : "#1a8fa0";
-      ctx.fillRect(rect.x + rect.w - 9, rect.y + 8, 4, 4);
+      ctx.fillRect(w - 10, 8, 4, 4);
     }
 
-    this.drawCreature(ctx, rect.x + 10, rect.y + 20, color, timestamp, group.key);
+    this.drawCreature(ctx, 12, 18, color, timestamp, group.key);
     ctx.fillStyle = "#d9f6ff";
-    ctx.font = "700 11px Consolas, monospace";
-    const name = this.truncate(ctx, group.name, rect.w - 64);
-    ctx.fillText(name, rect.x + 42, rect.y + 24);
+    ctx.font = "700 12px Consolas, monospace";
+    ctx.fillText(this.truncate(ctx, group.name, w - 64), 44, 24);
     ctx.fillStyle = "#6f8aa6";
     ctx.font = "8px Consolas, monospace";
     const subtitle = group.pids.length
@@ -523,17 +681,17 @@ export class World {
       : group.exe
         ? "PROCESS GROUP"
         : "NO OWNING PROCESS";
-    ctx.fillText(this.truncate(ctx, subtitle, rect.w - 54), rect.x + 42, rect.y + 38);
+    ctx.fillText(this.truncate(ctx, subtitle, w - 56), 44, 38);
 
     ctx.fillStyle = color;
-    ctx.font = "700 22px Consolas, monospace";
-    ctx.fillText(String(group.connectionCount), rect.x + 10, rect.y + 72);
+    ctx.font = "700 24px Consolas, monospace";
+    ctx.fillText(String(group.connectionCount), 12, 82);
     ctx.fillStyle = "#6f8aa6";
     ctx.font = "8px Consolas, monospace";
-    ctx.fillText("SOCKETS", rect.x + 10, rect.y + 83);
+    ctx.fillText("SOCKETS", 12, 94);
 
-    const barX = rect.x + 78;
-    const barW = rect.w - 88;
+    const barX = 92;
+    const barW = w - 106;
     const total = Math.max(1, group.internet + group.lan + group.loopback);
     const segments: [number, string][] = [
       [group.internet, "#35f0ff"],
@@ -545,45 +703,142 @@ export class World {
       const width = (value / total) * barW;
       if (width > 0) {
         ctx.fillStyle = segment;
-        ctx.fillRect(cursor, rect.y + 64, Math.max(1, width), 4);
+        ctx.fillRect(cursor, 70, Math.max(1, width), 4);
         cursor += width;
       }
     });
     ctx.fillStyle = "#9fc6d8";
     ctx.font = "8px Consolas, monospace";
-    ctx.fillText(`NET ${group.internet}  LAN ${group.lan}  LOOP ${group.loopback}`, barX, rect.y + 58);
+    ctx.fillText(`NET ${group.internet}  LAN ${group.lan}  LOOP ${group.loopback}`, barX, 64);
     ctx.fillStyle = "#6f8aa6";
     ctx.fillText(
       network
         ? `${group.listening} LISTEN/BOUND · ${group.processCount} PROC`
-        : `CPU ${group.cpuPercent.toFixed(1)}% · ${(group.workingSet / (1024 * 1024)).toFixed(0)} MB`,
+        : `CPU ${group.cpuPercent.toFixed(1)}% · ${this.memoryText(group.workingSet)}`,
       barX,
-      rect.y + 80,
+      88,
     );
-    if (network) {
-      const cpuWidth = Math.min(1, group.cpuPercent / 20) * barW;
-      ctx.fillStyle = "#1a2a3a";
-      ctx.fillRect(barX, rect.y + 88, barW, 3);
-      ctx.fillStyle = "#ff2e88";
-      ctx.fillRect(barX, rect.y + 88, cpuWidth, 3);
-    } else {
-      const cpuWidth = Math.min(1, group.cpuPercent / 20) * barW;
-      ctx.fillStyle = "#1a2a3a";
-      ctx.fillRect(barX, rect.y + 88, barW, 3);
-      ctx.fillStyle = group.cpuPercent > 10 ? "#ffe14d" : "#35f0ff";
-      ctx.fillRect(barX, rect.y + 88, cpuWidth, 3);
-    }
+    const cpuWidth = Math.min(1, group.cpuPercent / 20) * barW;
+    ctx.fillStyle = "#1a2a3a";
+    ctx.fillRect(barX, 96, barW, 3);
+    ctx.fillStyle = network ? "#ff2e88" : group.cpuPercent > 10 ? "#ffe14d" : "#35f0ff";
+    ctx.fillRect(barX, 96, cpuWidth, 3);
+
+    ctx.fillStyle = "#6f8aa6";
+    ctx.font = "8px Consolas, monospace";
+    ctx.fillText(`${group.processCount} instance(s) · ${group.users.length || "?"} user(s)`, barX, 116);
     if (group.enrichmentPending) {
       ctx.fillStyle = "#ffe14d";
       ctx.font = "7px Consolas, monospace";
-      ctx.fillText("SIG…", rect.x + rect.w - 32, rect.y + rect.h - 6);
+      ctx.fillText("SIG…", w - 32, h - 8);
     } else if (group.signature && group.signature !== "Valid") {
       ctx.fillStyle = group.signature === "Unsigned" ? "#ffe14d" : "#ff9f1a";
       ctx.font = "7px Consolas, monospace";
       ctx.textAlign = "right";
-      ctx.fillText(this.truncate(ctx, group.signature.toUpperCase(), 22), rect.x + rect.w - 6, rect.y + rect.h - 6);
+      ctx.fillText(this.truncate(ctx, group.signature.toUpperCase(), 24), w - 8, h - 8);
       ctx.textAlign = "left";
     }
+  }
+
+  private drawProcessCard(
+    ctx: CanvasRenderingContext2D,
+    card: ProcessCardView,
+    selected: boolean,
+    hovered: boolean,
+    timestamp: number,
+    w: number,
+  ) {
+    const h = CARD_H;
+    const color = card.alive ? (CLASS_COLOR[card.classification] ?? "#59ff7a") : "#6f8aa6";
+    ctx.fillStyle = selected ? "#130a1c" : card.alive ? "#080f19" : "#07090d";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = selected ? "#ff2e88" : hovered ? "#35f0ff" : `${color}66`;
+    ctx.lineWidth = selected ? 2 : 1;
+    if (!card.alive) ctx.setLineDash([4, 3]);
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+    ctx.setLineDash([]);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, w, 2);
+
+    this.drawCreature(ctx, 12, 18, color, timestamp, card.key);
+    ctx.fillStyle = card.alive ? "#d9f6ff" : "#9fb4c9";
+    ctx.font = "700 12px Consolas, monospace";
+    ctx.fillText(this.truncate(ctx, card.name, w - 108), 44, 24);
+    ctx.fillStyle = card.alive ? "#6f8aa6" : "#ffe14d";
+    ctx.font = "8px Consolas, monospace";
+    const status = card.alive
+      ? `PID ${card.pid} · CURRENT`
+      : `PID ${card.pid} · NOT CURRENT · LAST ${shortTime(card.lastSeenText)}`;
+    ctx.fillText(this.truncate(ctx, status, w - 60), 44, 38);
+
+    ctx.fillStyle = card.alive ? color : "#6f8aa6";
+    ctx.font = "700 22px Consolas, monospace";
+    ctx.fillText(card.alive ? String(card.connectionCount) : "—", 12, 82);
+    ctx.fillStyle = "#6f8aa6";
+    ctx.font = "8px Consolas, monospace";
+    ctx.fillText("SOCKETS", 12, 94);
+
+    const barX = 78;
+    const barW = w - 92;
+    ctx.fillStyle = "#9fc6d8";
+    ctx.font = "8px Consolas, monospace";
+    ctx.fillText(
+      this.truncate(ctx, card.exe ?? "PATH UNAVAILABLE", barW),
+      barX,
+      62,
+    );
+    const user = card.user ?? "USER UNAVAILABLE";
+    ctx.fillStyle = "#6f8aa6";
+    ctx.fillText(this.truncate(ctx, user, barW), barX, 76);
+
+    if (card.alive) {
+      ctx.fillStyle = "#d9f6ff";
+      ctx.font = "8px Consolas, monospace";
+      ctx.fillText(
+        `CPU ${card.cpuPercent.toFixed(1)}% · RAM ${this.memoryText(card.workingSet)}`,
+        barX,
+        92,
+      );
+      const cpuWidth = Math.min(1, card.cpuPercent / 20) * barW;
+      ctx.fillStyle = "#1a2a3a";
+      ctx.fillRect(barX, 100, barW, 3);
+      ctx.fillStyle = card.cpuPercent > 10 ? "#ffe14d" : "#35f0ff";
+      ctx.fillRect(barX, 100, cpuWidth, 3);
+    } else {
+      ctx.fillStyle = "#ffe14d";
+      ctx.font = "8px Consolas, monospace";
+      ctx.fillText(
+        this.truncate(ctx, "LIVE CPU / MEMORY / SOCKETS: UNAVAILABLE", barW),
+        barX,
+        92,
+      );
+    }
+
+    ctx.fillStyle = "#6f8aa6";
+    ctx.font = "8px Consolas, monospace";
+    ctx.fillText(
+      this.truncate(ctx, `GROUP ${card.groupName ?? card.groupKey}`, barW + 60),
+      barX,
+      118,
+    );
+    ctx.textAlign = "right";
+    if (card.manual) {
+      ctx.fillStyle = color;
+      ctx.fillText("OPERATOR", w - 8, h - 8);
+    } else if (card.enrichmentPending) {
+      ctx.fillStyle = "#ffe14d";
+      ctx.fillText("SIG…", w - 8, h - 8);
+    } else if (card.signature && card.signature !== "Valid") {
+      ctx.fillStyle = card.signature === "Unsigned" ? "#ffe14d" : "#ff9f1a";
+      ctx.fillText(this.truncate(ctx, card.signature.toUpperCase(), 52), w - 8, h - 8);
+    }
+    ctx.textAlign = "left";
+  }
+
+  private memoryText(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "UNAVAILABLE";
+    const mb = bytes / (1024 * 1024);
+    return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
   }
 
   private drawCreature(
@@ -627,37 +882,6 @@ export class World {
       ctx.fillRect(x + 14, y + 7, 2, 3);
       ctx.fillRect(x + 9, y + 12, 6, 1);
     }
-  }
-
-  private drawFlow(ctx: CanvasRenderingContext2D, x: number, y: number, group: GroupView, timestamp: number) {
-    const targetX = 1190;
-    const targetY = y;
-    ctx.strokeStyle = "#35f0ff44";
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(targetX, targetY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    const count = Math.min(8, group.internet + group.lan);
-    for (let index = 0; index < count; index += 1) {
-      const phase = ((timestamp / 1400 + index / Math.max(1, count)) % 1 + 1) % 1;
-      const px = x + (targetX - x) * phase;
-      ctx.fillStyle = index < group.internet ? "#35f0ff" : "#59ff7a";
-      ctx.fillRect(px, y - 1, 3, 2);
-    }
-    ctx.fillStyle = "#0b1220";
-    ctx.fillRect(targetX + 8, targetY - 32, 74, 64);
-    ctx.strokeStyle = "#1d3048";
-    ctx.strokeRect(targetX + 8.5, targetY - 31.5, 73, 63);
-    ctx.fillStyle = "#35f0ff";
-    ctx.font = "700 9px Consolas, monospace";
-    ctx.fillText("REMOTE", targetX + 16, targetY - 18);
-    ctx.fillStyle = "#6f8aa6";
-    ctx.font = "8px Consolas, monospace";
-    ctx.fillText(`${group.internet} NET`, targetX + 16, targetY - 4);
-    ctx.fillText(`${group.lan} LAN`, targetX + 16, targetY + 8);
-    ctx.fillText("AGGREGATE", targetX + 16, targetY + 24);
   }
 
   private drawHistory(ctx: CanvasRenderingContext2D) {
@@ -866,32 +1090,6 @@ export class World {
     ctx.restore();
   }
 
-  private slotFor(key: string): number | null {
-    const existing = this.slotByKey.get(key);
-    if (existing !== undefined) return existing;
-    const start = hash(key) % this.slotKeys.length;
-    for (let index = 0; index < this.slotKeys.length; index += 1) {
-      const slot = (start + index) % this.slotKeys.length;
-      if (this.slotKeys[slot] === null) {
-        this.slotKeys[slot] = key;
-        this.slotByKey.set(key, slot);
-        return slot;
-      }
-    }
-    return null;
-  }
-
-  private reconcileSlots() {
-    const live = new Set(this.groups.map((group) => group.key));
-    for (let index = 0; index < this.slotKeys.length; index += 1) {
-      const key = this.slotKeys[index];
-      if (key !== null && !live.has(key)) {
-        this.slotKeys[index] = null;
-        this.slotByKey.delete(key);
-      }
-    }
-  }
-
   private hatch(ctx: CanvasRenderingContext2D, rect: Rect, color: string) {
     ctx.save();
     ctx.beginPath();
@@ -954,4 +1152,11 @@ function hash(value: string): number {
 
 function inRect(point: Point, rect: Rect): boolean {
   return point.x >= rect.x && point.y >= rect.y && point.x <= rect.x + rect.w && point.y <= rect.y + rect.h;
+}
+
+function shortTime(value: string | null): string {
+  if (!value) return "UNAVAILABLE";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "UNAVAILABLE";
+  return parsed.toLocaleString();
 }

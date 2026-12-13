@@ -3,6 +3,7 @@ name = "living-probe"
 version = "0.1.0"
 edition = "2021"
 description = "Headless telemetry probe and validation harness for Living System"
+license = "Apache-2.0"
 
 [[bin]]
 name = "probe"
@@ -11,4 +12,3 @@ path = "src/main.rs"
 [dependencies]
 living-core = { path = "../core" }
 serde_json = "1"
-chrono = { version = "0.4", features = ["serde"] }

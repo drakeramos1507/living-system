@@ -68,9 +68,11 @@ mod tests {
 
     #[test]
     fn settings_sanitize_bounds() {
-        let mut settings = Settings::default();
-        settings.refresh_ms = 10;
-        settings.max_connection_rows = 0;
+        let settings = Settings {
+            refresh_ms: 10,
+            max_connection_rows: 0,
+            ..Settings::default()
+        };
         let settings = settings.sanitized();
         assert_eq!(settings.refresh_ms, 500);
         assert_eq!(settings.max_connection_rows, 1_000);
@@ -79,8 +81,10 @@ mod tests {
     #[test]
     fn settings_roundtrip_through_store() {
         let store = Store::open_in_memory().unwrap();
-        let mut settings = Settings::default();
-        settings.rule_new_listener = false;
+        let settings = Settings {
+            rule_new_listener: false,
+            ..Settings::default()
+        };
         settings.save(&store).unwrap();
         let loaded = Settings::load(&store);
         assert!(!loaded.rule_new_listener);

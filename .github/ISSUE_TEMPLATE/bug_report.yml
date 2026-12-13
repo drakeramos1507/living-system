@@ -1,0 +1,87 @@
+name: Bug report
+description: Report a reproducible problem in Living System
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Do not attach a real `living.db`, hostname, username,
+        full process list, command lines or public IP addresses.** Use the synthetic
+        demo data or redact the output.
+
+        Security problems belong in the private advisory flow described in
+        `SECURITY.md`, not in this issue.
+  - type: input
+    id: version
+    attributes:
+      label: Living System version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      placeholder: "Windows 11 23H2, build 22631"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running it?
+      options:
+        - Installed release
+        - Portable executable
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: elevated
+    attributes:
+      label: Was the app running elevated?
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the problem and its impact.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence (redacted)
+      description: Logs, probe output or screenshots with host-specific data removed.
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched existing issues for the same problem.
+          required: true
+        - label: I removed hostnames, usernames, personal paths, IP addresses and command lines from everything I attached.
+          required: true
+        - label: I read the limitations section of the README.
+          required: true

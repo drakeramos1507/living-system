@@ -2,8 +2,8 @@
 //! depends on the webview; the UI only reads a bounded view model and sends
 //! operator actions back through Tauri commands.
 
-use living_core::engine::{DestinationDetail, GroupDetail, SnapshotCompare};
 use living_core::engine::ViewState;
+use living_core::engine::{DestinationDetail, GroupDetail, ProcessDetail, SnapshotCompare};
 use living_core::settings::Settings;
 use living_core::store::Store;
 use living_core::Engine;
@@ -45,6 +45,14 @@ fn get_destination(
 }
 
 #[tauri::command]
+fn get_process(
+    state: State<'_, AppState>,
+    process_key: String,
+) -> Result<Option<ProcessDetail>, String> {
+    Ok(engine_lock(&state)?.process_detail(&process_key))
+}
+
+#[tauri::command]
 fn create_snapshot(state: State<'_, AppState>, name: String) -> Result<i64, String> {
     engine_lock(&state)?.create_snapshot(&name)
 }
@@ -70,7 +78,11 @@ fn classify(
 }
 
 #[tauri::command]
-fn clear_classification(state: State<'_, AppState>, kind: String, key: String) -> Result<(), String> {
+fn clear_classification(
+    state: State<'_, AppState>,
+    kind: String,
+    key: String,
+) -> Result<(), String> {
     engine_lock(&state)?.clear_classification(&kind, &key)
 }
 
@@ -156,6 +168,7 @@ pub fn run() {
             get_view,
             get_group,
             get_destination,
+            get_process,
             create_snapshot,
             compare_snapshot,
             acknowledge_notifications,

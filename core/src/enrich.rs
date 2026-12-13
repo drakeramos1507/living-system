@@ -206,7 +206,7 @@ fn hash_file(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buffer[..read]);
         chunks += 1;
-        if chunks % 16 == 0 {
+        if chunks.is_multiple_of(16) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }

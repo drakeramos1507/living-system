@@ -1,0 +1,52 @@
+name: Feature request
+description: Suggest a focused improvement or new capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Living System is intentionally read-only and local-only. Proposals that add
+        process termination, command execution, outbound network access, cloud
+        services, packet capture or automatic verdicts are outside the current design.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem would this solve? Describe the use case, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Which area does this touch?
+      options:
+        - Network or process collection
+        - Storage or history
+        - User interface
+        - Investigation or classification
+        - Build, packaging or documentation
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Design constraints
+      options:
+        - label: This proposal keeps the application read-only and local-only.
+          required: true
+        - label: This proposal does not rely on outbound network access or command execution.
+          required: true
+        - label: I searched existing issues for a similar request.
+          required: true

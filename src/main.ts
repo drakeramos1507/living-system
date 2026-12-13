@@ -3,7 +3,7 @@
 //! the Rust side; rendering never gates telemetry.
 
 import { api, isTauri } from "./api";
-import { renderPanel, visibleGroups, type UiState } from "./ui";
+import { renderPanel, visibleGroups, visibleProcesses, type UiState } from "./ui";
 import { World } from "./world";
 import type { Classification, Settings, ViewState } from "./types";
 
@@ -22,6 +22,7 @@ const snapshotButton = document.querySelector<HTMLButtonElement>("#btn-snapshot"
 const statusValue = document.querySelector<HTMLSpanElement>("#status-value");
 const elevationValue = document.querySelector<HTMLSpanElement>("#elevation-value");
 const selfValue = document.querySelector<HTMLSpanElement>("#self-value");
+const perfValue = document.querySelector<HTMLSpanElement>("#perf-value");
 const dbValue = document.querySelector<HTMLSpanElement>("#db-value");
 const snapshotValue = document.querySelector<HTMLSpanElement>("#snapshot-value");
 const tickerFeed = document.querySelector<HTMLDivElement>("#ticker-feed");
@@ -63,6 +64,8 @@ const ui: UiState = {
   sort: "activity",
   groupKey: null,
   groupDetail: null,
+  processKey: null,
+  processDetail: null,
   destinationAddress: null,
   destination: null,
   compare: null,
@@ -74,11 +77,13 @@ let view: ViewState | null = null;
 let polling = false;
 let currentRegion: string | null = null;
 let lastRefreshMs = 1500;
+let lastApiMs = 0;
 let timer: number | undefined;
 
 const world = new World(worldCanvas, {
   onRegion: (key) => openRegion(key),
   onGroup: (key) => void openGroup(key),
+  onProcess: (key) => void openProcess(key),
   onOverview: () => openOverview(),
 });
 
@@ -87,8 +92,8 @@ if (!isTauri && demoBanner) {
 }
 if (worldHint) {
   worldHint.textContent = isTauri
-    ? "CLICK A REGION · SCROLL TO ZOOM · DRAG TO PAN · ESC TO BACK"
-    : "DEMO DATASET · CLICK A REGION · SCROLL TO ZOOM · DRAG TO PAN · ESC TO BACK";
+    ? "WHEEL SCROLL · CTRL+WHEEL ZOOM · CTRL+0 RESET · DRAG PAN · CLICK INSPECT · ESC BACK"
+    : "DEMO DATASET · WHEEL SCROLL · CTRL+WHEEL ZOOM · CTRL+0 RESET · CLICK INSPECT";
 }
 
 function setNotice(text: string, kind: "ok" | "err" = "ok") {
@@ -112,7 +117,9 @@ async function poll(initial: boolean) {
   if (polling) return;
   polling = true;
   try {
+    const apiStarted = performance.now();
     const next = await api.getView();
+    lastApiMs = performance.now() - apiStarted;
     view = next;
     lastRefreshMs = Math.max(500, Math.min(30_000, next.settings.refreshMs || 1500));
     if (initial) clearNotice();
@@ -121,7 +128,14 @@ async function poll(initial: boolean) {
       if (!ui.groupDetail) {
         ui.mode = "region";
         ui.groupKey = null;
-        world.setSelected(null);
+        world.setSelectedGroup(null);
+      }
+    } else if (ui.mode === "process" && ui.processKey) {
+      ui.processDetail = await api.getProcess(ui.processKey);
+      if (!ui.processDetail) {
+        ui.mode = "region";
+        ui.processKey = null;
+        world.setSelectedProcess(null);
       }
     } else if (ui.mode === "destination" && ui.destinationAddress) {
       ui.destination = await api.getDestination(ui.destinationAddress);
@@ -151,6 +165,7 @@ function render() {
   const groups = visibleGroups(view, ui);
   world.update(view);
   world.setGroups(groups);
+  world.setProcesses(visibleProcesses(view, ui));
   renderHud(groups.length);
   renderCrumbs();
   renderPanelOnly();
@@ -166,7 +181,13 @@ function renderHud(groupCount: number) {
   elevationValue!.textContent = view.status.elevated ? "ELEVATED" : "STANDARD";
   elevationValue!.style.color = view.status.elevated ? "var(--orange)" : "";
   selfValue!.textContent = `${view.metrics.selfCpuPercent.toFixed(1)}% · ${formatBytes(view.metrics.selfMemoryBytes)}`;
+  selfValue!.title =
+    "Summed CPU (percent of one logical core) and working set for this application's process tree, including WebView2.";
+  perfValue!.textContent = `${world.getFps()} FPS · ${lastApiMs.toFixed(1)} MS`;
+  perfValue!.title =
+    "Measured Canvas draw rate and the last get_view IPC round trip, measured in the webview.";
   dbValue!.textContent = `${formatBytes(view.metrics.dbBytes)} · ${view.metrics.connectionRows.toLocaleString()} rows`;
+  dbValue!.title = "Local SQLite database size including the write-ahead log, and stored connection rows.";
   const last = view.snapshots[0];
   snapshotValue!.textContent = last
     ? `${truncate(last.name, 22)} · ${last.timeText.slice(11, 19)}`
@@ -194,6 +215,15 @@ function renderCrumbs() {
   if (ui.mode === "group" && ui.groupDetail?.group) {
     crumbs!.appendChild(document.createTextNode(" / "));
     crumbs!.appendChild(make(ui.groupDetail.group.name.toUpperCase()));
+  }
+  if (ui.mode === "process" && ui.processDetail) {
+    const group = ui.processDetail.group;
+    if (group) {
+      crumbs!.appendChild(document.createTextNode(" / "));
+      crumbs!.appendChild(make(group.name.toUpperCase(), () => void openGroup(group.key)));
+    }
+    crumbs!.appendChild(document.createTextNode(" / "));
+    crumbs!.appendChild(make(`${ui.processDetail.process.name.toUpperCase()} · PID ${ui.processDetail.process.pid}`));
   }
   if (ui.mode === "destination" && ui.destination) {
     crumbs!.appendChild(document.createTextNode(" / "));
@@ -237,6 +267,8 @@ function openOverview() {
   ui.region = null;
   ui.groupKey = null;
   ui.groupDetail = null;
+  ui.processKey = null;
+  ui.processDetail = null;
   ui.destinationAddress = null;
   ui.destination = null;
   ui.compare = null;
@@ -251,6 +283,8 @@ function openRegion(key: string) {
   ui.region = key;
   ui.groupKey = null;
   ui.groupDetail = null;
+  ui.processKey = null;
+  ui.processDetail = null;
   ui.destinationAddress = null;
   ui.destination = null;
   ui.compare = key === "history" ? null : ui.compare;
@@ -273,11 +307,45 @@ async function openGroup(key: string) {
     ui.region = currentRegion ?? "network";
     ui.groupKey = key;
     ui.groupDetail = detail;
+    ui.processKey = null;
+    ui.processDetail = null;
     ui.destinationAddress = null;
     ui.destination = null;
     ui.connLimit = 120;
-    world.focusRegion(ui.region);
-    world.setSelected(key);
+    world.setSelectedGroup(key);
+    world.setSelectedProcess(null);
+    if (currentRegion !== ui.region) world.focusRegion(ui.region);
+    world.revealGroup(key);
+    render();
+  } catch (error) {
+    setNotice(describeError(error), "err");
+    renderPanelOnly();
+  }
+}
+
+async function openProcess(key: string) {
+  clearNotice();
+  try {
+    const detail = await api.getProcess(key);
+    if (!detail) {
+      setNotice("That process instance is no longer present in current data or local history.", "err");
+      renderPanelOnly();
+      return;
+    }
+    ui.mode = "process";
+    ui.region = "processes";
+    ui.groupKey = detail.group?.key ?? null;
+    ui.groupDetail = null;
+    ui.processKey = key;
+    ui.processDetail = detail;
+    ui.destinationAddress = null;
+    ui.destination = null;
+    ui.connLimit = 120;
+    if (currentRegion !== "processes") world.focusRegion("processes");
+    currentRegion = "processes";
+    world.setSelectedGroup(detail.group?.key ?? null);
+    world.setSelectedProcess(key);
+    world.revealProcess(key);
     render();
   } catch (error) {
     setNotice(describeError(error), "err");
@@ -315,8 +383,14 @@ function backToGroup() {
 
 function goBack() {
   if (ui.mode === "destination") {
-    if (ui.groupKey) backToGroup();
+    if (ui.processKey) void openProcess(ui.processKey);
+    else if (ui.groupKey) backToGroup();
     else openRegion(ui.region ?? "network");
+    return;
+  }
+  if (ui.mode === "process") {
+    if (ui.processDetail?.group) void openGroup(ui.processDetail.group.key);
+    else openRegion(ui.region ?? "processes");
     return;
   }
   if (ui.mode === "group") {
@@ -482,6 +556,9 @@ panelBody.addEventListener("click", (event) => {
     case "open-group":
       if (key) void openGroup(key);
       break;
+    case "open-process":
+      if (key) void openProcess(key);
+      break;
     case "open-dest":
       if (element.dataset.address) void openDestination(element.dataset.address);
       break;
@@ -553,6 +630,11 @@ snapshotButton.addEventListener("click", () => {
 });
 
 window.addEventListener("keydown", (event) => {
+  if (event.ctrlKey && event.key === "0") {
+    event.preventDefault();
+    world.resetZoom();
+    return;
+  }
   const active = document.activeElement;
   if (active instanceof HTMLInputElement || active instanceof HTMLSelectElement) {
     if (event.key === "Escape") (active as HTMLElement).blur();

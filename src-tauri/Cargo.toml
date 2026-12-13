@@ -2,7 +2,8 @@
 name = "living-system"
 version = "0.1.0"
 edition = "2021"
-description = "Living Digital System — host observatory"
+description = "Living System: a local, read-only Windows host observatory"
+license = "Apache-2.0"
 
 [lib]
 name = "living_system_lib"

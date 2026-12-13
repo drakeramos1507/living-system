@@ -15,6 +15,8 @@ export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 const tauriApi: Api = {
   getView: () => invoke<ViewState>("get_view"),
   getGroup: (groupKey: string) => invoke<GroupDetail | null>("get_group", { groupKey }),
+  getProcess: (processKey: string) =>
+    invoke<import("./types").ProcessDetail | null>("get_process", { processKey }),
   getDestination: (address: string) =>
     invoke<DestinationDetail | null>("get_destination", { address }),
   createSnapshot: (name: string) => invoke<number>("create_snapshot", { name }),

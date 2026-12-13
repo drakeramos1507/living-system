@@ -8,6 +8,8 @@ import type {
   DestinationDetail,
   GroupDetail,
   GroupView,
+  ProcessCardView,
+  ProcessDetail,
   ProcessView,
   Settings,
   SnapshotCompare,
@@ -147,6 +149,21 @@ const APPS: AppSpec[] = [
     cmdline: '"C:\\Program Files\\Demo\\sync-service.exe" /service',
   },
   {
+    key: "c:\\windows\\system32\\notepad.exe",
+    name: "notepad.exe",
+    exe: "C:\\Windows\\System32\\notepad.exe",
+    pids: [6612],
+    processCount: 1,
+    users: ["DEMO\\operator"],
+    classification: "familiar",
+    signature: "Valid",
+    cpu: 0,
+    memory: 18 * 1024 * 1024,
+    remotes: [],
+    listeners: 0,
+    cmdline: "C:\\Windows\\System32\\notepad.exe C:\\Users\\demo\\notes.txt",
+  },
+  {
     key: "__unattributed__",
     name: "Unattributed endpoints",
     exe: "",
@@ -177,6 +194,7 @@ let snapshotId = 1;
 const notifications: NotificationView[] = [];
 const events: EventView[] = [];
 const snapshots: SnapshotSummaryView[] = [];
+const observedProcesses = new Map<string, ProcessView>();
 
 function pushEvent(kind: string, subject: string, detail: string, classification: string) {
   events.unshift({
@@ -216,6 +234,13 @@ APPS.forEach((app, appIndex) => {
     signatureError: null,
     enrichmentPending: false,
     identityQuality: "pid+creation-time",
+    groupKey: app.key,
+    groupName: app.name,
+    classification: app.classification,
+    autoClassification: app.classification,
+    manual: false,
+    alive: true,
+    lastSeenText: null,
   }));
   const connections: ConnectionView[] = [];
   let localPort = 50120 + appIndex * 40;
@@ -340,6 +365,67 @@ APPS.forEach((app, appIndex) => {
   }
 });
 
+const observedKey = "9999:demoexited";
+observedProcesses.set(observedKey, {
+  key: observedKey,
+  pid: 9999,
+  parentPid: 4,
+  parentName: "explorer.exe",
+  parentExe: "C:\\Windows\\explorer.exe",
+  parentAlive: true,
+  name: "exited-demo.exe",
+  exe: "C:\\Users\\demo\\AppData\\Local\\Temp\\exited-demo.exe",
+  cmdline: '"C:\\Users\\demo\\AppData\\Local\\Temp\\exited-demo.exe" --once',
+  user: "DEMO\\operator",
+  created: new Date(now - 7_200_000).toISOString(),
+  elevated: false,
+  cpuPercent: 0,
+  workingSet: 0,
+  connectionCount: 0,
+  signature: "Unsigned",
+  sha256: null,
+  signatureError: null,
+  enrichmentPending: false,
+  identityQuality: "pid+creation-time",
+  groupKey: "c:\\users\\demo\\appdata\\local\\temp\\exited-demo.exe",
+  groupName: "exited-demo.exe",
+  classification: "new",
+  autoClassification: "new",
+  manual: false,
+  alive: false,
+  lastSeenText: new Date(now - 300_000).toISOString(),
+});
+
+const processCards: ProcessCardView[] = [
+  ...[...detailProcesses.values()].flat().map(cardFromProcess),
+  ...[...observedProcesses.values()].map(cardFromProcess),
+];
+
+function cardFromProcess(process: ProcessView): ProcessCardView {
+  return {
+    key: process.key,
+    pid: process.pid,
+    name: process.name,
+    groupKey: process.groupKey,
+    groupName: process.groupName,
+    exe: process.exe,
+    user: process.user,
+    elevated: process.elevated,
+    connectionCount: process.connectionCount,
+    cpuPercent: process.cpuPercent,
+    workingSet: process.workingSet,
+    classification: process.classification,
+    autoClassification: process.autoClassification,
+    manual: process.manual,
+    signature: process.signature,
+    signatureError: process.signatureError,
+    enrichmentPending: process.enrichmentPending,
+    identityQuality: process.identityQuality,
+    alive: process.alive,
+    lastSeenText: process.lastSeenText,
+  };
+}
+
 notifications.push({
   id: notificationId++,
   ts: Date.now() - 900_000,
@@ -461,6 +547,7 @@ const state: ViewState = {
     { key: "history", name: "HISTORY", status: "partial", count: 0, headline: "", detail: "", accent: "magenta" },
   ],
   groups,
+  processes: processCards,
   notifications,
   events,
   snapshots,
@@ -489,6 +576,26 @@ function groupDetail(key: string): GroupDetail | null {
     processes: detailProcesses.get(key) ?? [],
     connections: detailConnections.get(key) ?? [],
     note: "Demo dataset. Connections are grouped by executable path.",
+  };
+}
+
+function processDetail(key: string): ProcessDetail | null {
+  const current = [...detailProcesses.values()].flat().find((value) => value.key === key);
+  const process = current ?? observedProcesses.get(key);
+  if (!process) return null;
+  const group = state.groups.find((value) => value.key === process.groupKey) ?? null;
+  const connections = [...detailConnections.values()]
+    .flat()
+    .filter((value) => value.processKey === key);
+  return {
+    process,
+    group,
+    connections,
+    alive: process.alive,
+    lastSeenText: process.lastSeenText,
+    note: process.alive
+      ? "Demo instance. Classification is stored per process instance."
+      : "Demo historical instance. Live telemetry is unavailable, not zero.",
   };
 }
 
@@ -527,6 +634,9 @@ export const demoApi: Api = {
   },
   async getGroup(groupKey: string) {
     return clone(groupDetail(groupKey));
+  },
+  async getProcess(processKey: string) {
+    return clone(processDetail(processKey));
   },
   async getDestination(address: string) {
     return clone(destinationDetail(address));
@@ -569,14 +679,42 @@ export const demoApi: Api = {
           value.classification = classification;
         });
       }
+    } else if (kind === "process") {
+      const process =
+        [...detailProcesses.values()].flat().find((value) => value.key === key) ??
+        observedProcesses.get(key);
+      if (process) {
+        process.classification = classification;
+        process.manual = true;
+      }
+      const card = processCards.find((value) => value.key === key);
+      if (card) {
+        card.classification = classification;
+        card.manual = true;
+      }
     }
     pushEvent("classification", key, `Operator classified ${kind} as ${classification}.`, classification);
   },
   async clearClassification(kind: string, key: string) {
-    const group = state.groups.find((value) => value.key === key);
-    if (group) {
-      group.manual = false;
-      group.classification = group.autoClassification;
+    if (kind === "executable") {
+      const group = state.groups.find((value) => value.key === key);
+      if (group) {
+        group.manual = false;
+        group.classification = group.autoClassification;
+      }
+    } else if (kind === "process") {
+      const process =
+        [...detailProcesses.values()].flat().find((value) => value.key === key) ??
+        observedProcesses.get(key);
+      if (process) {
+        process.manual = false;
+        process.classification = process.autoClassification;
+      }
+      const card = processCards.find((value) => value.key === key);
+      if (card) {
+        card.manual = false;
+        card.classification = card.autoClassification;
+      }
     }
     pushEvent("classification", key, `Operator cleared the ${kind} classification.`, "familiar");
   },

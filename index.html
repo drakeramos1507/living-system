@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Local, read-only observatory for Windows network and process activity." />
   <title>LIVING SYSTEM</title>
   <link rel="stylesheet" href="/src/style.css" />
 </head>
@@ -11,14 +12,15 @@
   <header id="hud">
     <div class="brand">
       <span class="brand-main">LIVING SYSTEM</span>
-      <span class="brand-sub">HOST OBSERVATORY / PROJECT 001</span>
+      <span class="brand-sub">HOST OBSERVATORY / READ-ONLY TELEMETRY</span>
     </div>
     <div class="hud-chips">
       <div class="chip" id="chip-status"><span class="chip-key">COLLECTOR</span><span id="status-value">STARTING</span></div>
       <div class="chip" id="chip-elevation"><span class="chip-key">TOKEN</span><span id="elevation-value">—</span></div>
       <div class="chip"><span class="chip-key">SELF</span><span id="self-value">—</span></div>
-      <div class="chip"><span class="chip-key">DB</span><span id="db-value">—</span></div>
-      <div class="chip"><span class="chip-key">SNAPSHOT</span><span id="snapshot-value">—</span></div>
+      <div class="chip"><span class="chip-key">LOOP</span><span id="perf-value">—</span></div>
+      <div class="chip hide-narrow"><span class="chip-key">DB</span><span id="db-value">—</span></div>
+      <div class="chip hide-narrow"><span class="chip-key">SNAPSHOT</span><span id="snapshot-value">—</span></div>
     </div>
   </header>
 

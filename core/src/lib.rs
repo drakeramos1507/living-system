@@ -6,8 +6,8 @@
 
 pub mod baseline;
 pub mod collect;
-pub mod enrich;
 pub mod engine;
+pub mod enrich;
 pub mod model;
 pub mod net;
 pub mod settings;

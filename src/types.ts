@@ -29,6 +29,7 @@ export interface ViewState {
   totals: TotalsView;
   regions: RegionView[];
   groups: GroupView[];
+  processes: ProcessCardView[];
   notifications: NotificationView[];
   events: EventView[];
   snapshots: SnapshotSummaryView[];
@@ -185,6 +186,45 @@ export interface ProcessView {
   signatureError: string | null;
   enrichmentPending: boolean;
   identityQuality: string;
+  groupKey: string;
+  groupName: string | null;
+  classification: Classification;
+  autoClassification: Classification;
+  manual: boolean;
+  alive: boolean;
+  lastSeenText: string | null;
+}
+
+export interface ProcessCardView {
+  key: string;
+  pid: number;
+  name: string;
+  groupKey: string;
+  groupName: string | null;
+  exe: string | null;
+  user: string | null;
+  elevated: boolean | null;
+  connectionCount: number;
+  cpuPercent: number;
+  workingSet: number;
+  classification: Classification;
+  autoClassification: Classification;
+  manual: boolean;
+  signature: string | null;
+  signatureError: string | null;
+  enrichmentPending: boolean;
+  identityQuality: string;
+  alive: boolean;
+  lastSeenText: string | null;
+}
+
+export interface ProcessDetail {
+  process: ProcessView;
+  group: GroupView | null;
+  connections: ConnectionView[];
+  alive: boolean;
+  lastSeenText: string | null;
+  note: string;
 }
 
 export interface NotificationView {
@@ -264,6 +304,7 @@ export interface DestinationDetail {
 export interface Api {
   getView(): Promise<ViewState>;
   getGroup(groupKey: string): Promise<GroupDetail | null>;
+  getProcess(processKey: string): Promise<ProcessDetail | null>;
   getDestination(address: string): Promise<DestinationDetail | null>;
   createSnapshot(name: string): Promise<number>;
   compareSnapshot(id: number): Promise<SnapshotCompare>;

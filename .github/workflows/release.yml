@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Test before packaging
+        run: cargo test --workspace
+
+      - name: Build Windows installer
+        run: npm run tauri build
+
+      - name: Write checksums
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1
+          if (-not $installer) { throw "No NSIS installer was produced" }
+          $app = Get-Item target/release/living-system.exe
+          $lines = @(
+            "$((Get-FileHash $installer.FullName -Algorithm SHA256).Hash)  $($installer.Name)",
+            "$((Get-FileHash $app.FullName -Algorithm SHA256).Hash)  $($app.Name)"
+          )
+          $lines | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+      - name: Publish draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            target/release/bundle/nsis/*.exe
+            target/release/living-system.exe
+            SHA256SUMS.txt
