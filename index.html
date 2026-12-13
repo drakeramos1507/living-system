@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LIVING SYSTEM</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="demo-banner" class="demo-banner hidden">DEMO DATA — NOT REAL SYSTEM TELEMETRY</div>
+  <header id="hud">
+    <div class="brand">
+      <span class="brand-main">LIVING SYSTEM</span>
+      <span class="brand-sub">HOST OBSERVATORY / PROJECT 001</span>
+    </div>
+    <div class="hud-chips">
+      <div class="chip" id="chip-status"><span class="chip-key">COLLECTOR</span><span id="status-value">STARTING</span></div>
+      <div class="chip" id="chip-elevation"><span class="chip-key">TOKEN</span><span id="elevation-value">—</span></div>
+      <div class="chip"><span class="chip-key">SELF</span><span id="self-value">—</span></div>
+      <div class="chip"><span class="chip-key">DB</span><span id="db-value">—</span></div>
+      <div class="chip"><span class="chip-key">SNAPSHOT</span><span id="snapshot-value">—</span></div>
+    </div>
+  </header>
+
+  <nav id="controls">
+    <div class="crumbs" id="crumbs"></div>
+    <input id="search" type="search" placeholder="SEARCH PROCESS, IP, PORT, EXE…" spellcheck="false" />
+    <label class="filter">SCOPE
+      <select id="filter-scope">
+        <option value="all">ALL</option>
+        <option value="internet">INTERNET</option>
+        <option value="lan">LAN</option>
+        <option value="loopback">LOOPBACK</option>
+        <option value="listening">LISTENING</option>
+      </select>
+    </label>
+    <label class="filter">PROTO
+      <select id="filter-proto"><option value="all">ALL</option><option value="tcp">TCP</option><option value="udp">UDP</option></select>
+    </label>
+    <label class="filter">STATE
+      <select id="filter-state"><option value="all">ALL</option><option value="established">ESTABLISHED</option><option value="listen">LISTEN</option><option value="other">OTHER</option></select>
+    </label>
+    <label class="filter">SORT
+      <select id="filter-sort">
+        <option value="activity">ACTIVITY</option>
+        <option value="name">NAME</option>
+        <option value="scope">SCOPE</option>
+        <option value="pid">PID</option>
+      </select>
+    </label>
+    <button id="btn-pause" class="pixel-btn">PAUSE</button>
+    <button id="btn-snapshot" class="pixel-btn">SNAPSHOT</button>
+  </nav>
+
+  <main id="stage">
+    <section id="world-wrap">
+      <canvas id="world" width="1280" height="720"></canvas>
+      <div id="world-hint">CLICK A REGION · SCROLL TO ZOOM · DRAG TO PAN · ESC TO BACK</div>
+      <div id="legend">
+        <span class="key green">■</span> FAMILIAR
+        <span class="key cyan">■</span> NEW
+        <span class="key yellow">■</span> ANOMALOUS
+        <span class="key orange">■</span> SUSPICIOUS
+        <span class="key red">■</span> VERIFIED
+        <span class="legend-note">AUTO COLOURS ARE INDICATORS, NOT VERDICTS</span>
+      </div>
+    </section>
+    <aside id="panel">
+      <div id="panel-head">
+        <h2 id="panel-title">SYSTEM OVERVIEW</h2>
+        <p id="panel-subtitle">Eight regions. One computer.</p>
+      </div>
+      <div id="panel-body"></div>
+    </aside>
+  </main>
+
+  <footer id="ticker">
+    <div id="ticker-label">EVENTS</div>
+    <div id="ticker-feed"></div>
+    <div id="ticker-meta"></div>
+  </footer>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
